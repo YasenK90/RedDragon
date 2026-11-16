@@ -293,7 +293,8 @@ func TestHealthHidesVersionWithoutToken(t *testing.T) {
 	w = httptest.NewRecorder()
 	s.health(w, r)
 	var body map[string]any
-	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || body["version"] != BuildVersion || body["service"] != "artex" {
+	// "reddragon": the RedDragon-branded service identity (see server.go health handler).
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || body["version"] != BuildVersion || body["service"] != "reddragon" {
 		t.Fatalf("valid token: body=%s want service and version", w.Body.String())
 	}
 }
