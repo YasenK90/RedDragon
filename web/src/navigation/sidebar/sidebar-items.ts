@@ -1,6 +1,7 @@
 import {
   Activity,
   Ban,
+  Database,
   BellRing,
   Bot,
   Brain,
@@ -89,6 +90,7 @@ export const sidebarItems: NavGroup[] = [
       { id: "skills", title: "Skill", url: "/system/skills", icon: Sparkles },
       { id: "tools", title: "Tools", url: "/system/tools", icon: Wrench },
       { id: "reports", title: "Reports", url: "/system/reports", icon: FileOutput },
+      { id: "knowledge", title: "Knowledge", url: "/system/knowledge", icon: Database },
       { id: "notify", title: "Notifications", url: "/system/notify", icon: BellRing },
       { id: "intercept", title: "Interception Rules", url: "/system/intercept", icon: ShieldAlert },
       { id: "asset-intercept", title: "Asset Interception", url: "/system/intercept/assets", icon: Ban },

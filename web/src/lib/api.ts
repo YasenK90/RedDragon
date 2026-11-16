@@ -57,6 +57,10 @@ import type {
   InterceptRule,
   JudgeConfig,
   JudgeUsage,
+  KnowledgeConfig,
+  KnowledgeDoc,
+  KnowledgeHit,
+  KnowledgeLog,
   LLMModelProbe,
   LLMPoolStatus,
   LLMProfile,
@@ -1485,4 +1489,37 @@ export const api = {
     patch<{ ok: boolean }>(`/exploration/findings/${id}/evidence/${eid}`, p),
   deleteFindingEvidence: (id: string, eid: number) =>
     del<{ deleted: number }>(`/exploration/findings/${id}/evidence/${eid}`),
+  // ---- RedDragon knowledge base (Phase 2D) ----
+  knowledgeDocs: (scope?: "global" | "task", taskId?: number) => {
+    const p = new URLSearchParams();
+    if (scope) p.set("scope", scope);
+    if (taskId) p.set("task_id", String(taskId));
+    return get<KnowledgeDoc[]>(`/knowledge?${p.toString()}`);
+  },
+  knowledgeDoc: (id: string) => get<KnowledgeDoc>(`/knowledge/${id}`),
+  createKnowledgeDoc: (category: string, title: string, content: string, scope?: string, taskId?: number) =>
+    post<KnowledgeDoc>("/knowledge", { category, title, content, scope: scope ?? "global", task_id: taskId }),
+  updateKnowledgeDoc: (id: string, category: string, title: string, content: string) =>
+    put<KnowledgeDoc>(`/knowledge/${id}`, { category, title, content }),
+  deleteKnowledgeDoc: (id: string) => del<{ ok: boolean }>(`/knowledge/${id}`),
+  uploadKnowledgeDoc: async (file: File, scope?: string, taskId?: number) => {
+    const body = new FormData();
+    body.append("file", file);
+    body.append("category", "uploads");
+    if (scope) body.append("scope", scope);
+    if (taskId) body.append("task_id", String(taskId));
+    const token = getToken();
+    const r = await fetch("/api/knowledge/upload", { method: "POST", headers: token ? { Authorization: `Bearer ${token}` } : {}, body });
+    if (!r.ok) throw new Error(`upload: ${r.status}`);
+    return (await r.json()) as { id: number };
+  },
+  knowledgeCategories: () => get<{ categories: string[] }>("/knowledge/categories"),
+  searchKnowledge: (query: string, taskId?: number, top_k = 5) =>
+    post<{ hits: KnowledgeHit[]; mode: string }>("/knowledge/search", { query, task_id: taskId, top_k }),
+  knowledgeLogs: () => get<{ logs: KnowledgeLog[] }>("/knowledge/logs"),
+  knowledgeConfig: () => get<KnowledgeConfig>("/knowledge/config"),
+  saveKnowledgeConfig: (c: { enabled: boolean; base_url: string; model: string; api_key?: string; dim?: number }) =>
+    put<{ ok: boolean }>("/knowledge/config", c),
+  testKnowledgeEmbedder: () => post<{ ok: boolean; dim: number }>("/knowledge/config/test", {}),
+  reindexKnowledge: () => post<{ ok: boolean; indexed: number }>("/knowledge/reindex", {}),
 };

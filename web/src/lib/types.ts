@@ -1786,3 +1786,51 @@ export interface InterceptExecution {
   seq: number;
   items: Activity[];
 }
+
+// ---- RedDragon knowledge base (Phase 2D) ----
+export interface KnowledgeConfig {
+  enabled: boolean;
+  base_url: string;
+  model: string;
+  has_key?: boolean;
+  dim?: number;
+  // status fields ride the config response
+  vector_available?: boolean;
+  semantic_ready?: boolean;
+  docs_global?: number;
+  docs_task?: number;
+}
+export interface KnowledgeDoc {
+  id: number;
+  scope: "global" | "task";
+  task_id?: number;
+  category: string;
+  title: string;
+  content?: string;
+  source?: string;
+  file_name?: string;
+  bytes: number;
+  indexed?: boolean;
+  chunks?: number;
+  created_at?: string;
+  updated_at?: string;
+}
+export interface KnowledgeHit {
+  doc_id: number;
+  title: string;
+  category: string;
+  scope: string;
+  content: string;
+  score: number;
+}
+export interface KnowledgeLog {
+  id: number;
+  task_id?: number;
+  agent_key: string;
+  query: string;
+  scope: string;
+  mode: string;
+  top_k: number;
+  hits: number;
+  created_at: string;
+}

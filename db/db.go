@@ -212,6 +212,10 @@ func openWithMigrations(dsn string, migrations fs.FS) (*DB, error) {
 		if err := d.seedBuiltins(); err != nil {
 			return fmt.Errorf("seed builtins: %w", err)
 		}
+		// RedDragon knowledge base (Phase 2D, ported from AntiFox): best-effort
+		// pgvector semantic layer; degrades to keyword search when pgvector is
+		// absent. NEVER fails boot.
+		d.ensureKnowledgeVectorSchema()
 		return nil
 	})
 	if err != nil {
