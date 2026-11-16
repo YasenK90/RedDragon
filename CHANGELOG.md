@@ -6,6 +6,12 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Added
 
+- **Provider connection diagnostics**: `POST /api/llm/test` returns the raw per-HTTP-attempt wire diagnostics (status + clipped response body) alongside the result, and the profile editor shows them on a failed test so an auth rejection (401/403), a wrong path (404) and an unreachable host are visibly different failures (RedDragon Phase 2E).
+
+### Fixed
+
+- **Model discovery against OpenAI-compatible gateways** (the "Failed to load models: API returned 404 / No route for GET /models" bug): discovery for the `openai`/`openai-responses` formats now probes multiple candidate URLs in order — the OpenAI-convention `/v1/models` first for a bare gateway host, then the literal form; a `/v1`-suffixed or custom-path base is respected as-is. A gateway that routes no model-list path at all yields a distinct *unavailable* outcome with a manual-entry hint instead of a hard error, every probe is reported for diagnostics, 401/403 read as an authentication failure with an actionable message, successful lists are cached for 10 minutes with an explicit refresh bypass, and discovery remains a strictly optional step (startup never calls it) (RedDragon Phase 2E).
+
 - **Target noise governor**: one shared egress governor paces ARTEX's own HTTP requests (WebFetch, the http custom tools and the enrich probe) against a noise profile (`off` by default, `quiet`, `balanced`, `aggressive`): a per-host token bucket with jitter, per-host and global in-flight caps, 429/503 backoff, GET deduplication with a short cache, and a configurable target User-Agent (`ARTEX_TARGET_USER_AGENT`). Off is a strict passthrough (#205).
 - **Low-and-slow prompt block**: when a noise profile is set, the planner, worker, main agent and chat prompts carry the per-host limits of the profile and the exact rate or delay flags for nmap, nuclei, httpx, katana, ffuf, dalfox and sqlmap; with the profile off the prompts are unchanged (#212).
 - **Noise profile at runtime**: System settings has a **Target noise** card. It sets the profile (`off`, `quiet`, `balanced`, `aggressive`) through the `noise_profile` setting, which takes precedence over `ARTEX_NOISE_PROFILE`. The change applies to the next WebFetch, http custom tool and enrich request, and to the next agent prompt, without a restart. The card also shows the per-host counters, which `GET /api/settings/noise` returns (#233).

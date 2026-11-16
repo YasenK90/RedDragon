@@ -391,7 +391,19 @@ runtime supports it.
 **Base URL gotcha**: for the Anthropic format, enter the host **without** `/v1` (for example
 `https://api.anthropic.com`); ARTEX appends `/v1/messages`. OpenAI-format providers append
 `/chat/completions` (or `/responses` for `openai-responses`), so their base **does** end in `/v1`
-(for example `https://api.openai.com/v1`).
+(for example `https://api.openai.com/v1`). A pasted full endpoint URL is tolerated (the endpoint
+suffix is stripped). If you paste a bare gateway host (`https://gw.example.com`) for an OpenAI-format
+provider, model discovery tries `/v1/models` first and the literal `/models` second — but chat
+completions follow the convention, so prefer the `/v1` form.
+
+**Model discovery is optional**: the refresh button next to the model field probes the provider's
+model-list endpoint(s) and caches a successful list for 10 minutes (refresh bypasses the cache). A
+provider that has no model-list route at all is reported as *unavailable* with a hint to enter the
+model id manually — never as a hard failure: a configured model works without discovery, and
+application startup never calls the model-list endpoint. Failures are diagnosed per step: the
+response carries every attempted URL with its HTTP status, and the connection test returns the raw
+per-attempt wire diagnostics (status + response body) so an auth rejection (401/403), a wrong path
+(404) and an unreachable host are visibly different.
 
 **Concurrency**: work agents per task, in "System Settings" (default 3).
 

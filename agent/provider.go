@@ -594,13 +594,32 @@ func clipBody(s string) string {
 	return s
 }
 
+// ConnAttempt is one raw HTTP attempt observed during a connection test,
+// reported back to the UI so a failed test shows WHICH step failed (HTTP status
+// and the gateway's response body) instead of a single opaque error. Status 0
+// means the request never produced an HTTP response (DNS failure, refused
+// connection, TLS error, timeout).
+type ConnAttempt struct {
+	Status int    `json:"status"`
+	Body   string `json:"body,omitempty"`
+}
+
 // TestConnection makes a minimal real completion to verify the provider/model/
 // endpoint/key actually work. Returns the round-trip latency and the model's
 // reply text.
 func TestConnection(ctx context.Context, c Config) (time.Duration, string, error) {
+	lat, reply, _, err := TestConnectionDiagnostics(ctx, c)
+	return lat, reply, err
+}
+
+// TestConnectionDiagnostics is TestConnection plus the per-HTTP-attempt wire
+// diagnostics captured from the transport layer. The attempts are returned to
+// the caller (and still logged server-side) so the profile editor can show the
+// user exactly what the endpoint answered.
+func TestConnectionDiagnostics(ctx context.Context, c Config) (lat time.Duration, reply string, attempts []ConnAttempt, err error) {
 	prov, err := c.NewProvider()
 	if err != nil {
-		return 0, "", err
+		return 0, "", nil, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -609,7 +628,12 @@ func TestConnection(ctx context.Context, c Config) (time.Duration, string, error
 	// once norma decodes the response into StreamEvents. quotaAwareTransport finds
 	// this Capture on the context and fills in each HTTP attempt's status and body.
 	ctx, capt := llmrec.NewCapture(ctx)
-	defer logTestConnection(c, capt)
+	defer func() {
+		logTestConnection(c, capt)
+		for _, a := range capt.Attempts() {
+			attempts = append(attempts, ConnAttempt{Status: a.Status, Body: clipBody(a.Body)})
+		}
+	}()
 	// A connection test is a one-shot path that bypasses agentcore's session loop, so
 	// nobody attaches a session id to the context. For endpoints configured with a
 	// SessionHeaderKey (e.g. opencode zen mandates the x-opencode-session header and
@@ -628,7 +652,7 @@ func TestConnection(ctx context.Context, c Config) (time.Duration, string, error
 	// budget to emit OK cleanly (finish=stop).
 	// EscalateMaxTokens stays false: don't raise the cap and retry on truncation, to
 	// avoid burning tokens in a resume loop.
-	reply, err := agentcore.Run(ctx, agentcore.Options{
+	reply, err = agentcore.Run(ctx, agentcore.Options{
 		Provider:       prov,
 		SystemPrompt:   []string{"You are a connection test. Just output the two characters OK — no thinking, no explanation, nothing else."},
 		PermissionMode: acperm.ModeBypass,
@@ -636,9 +660,9 @@ func TestConnection(ctx context.Context, c Config) (time.Duration, string, error
 		MaxTokens:      8192,
 		NonStreaming:   !c.Stream, // use this profile's real send/receive mode for the connection test
 	}, "ping")
-	lat := time.Since(start)
+	lat = time.Since(start)
 	if err != nil {
-		return lat, "", err
+		return lat, "", attempts, err
 	}
 	// err==nil is not enough: requests that go through while the model emits nothing
 	// at all really happen (thinking burned the whole budget, the body got swallowed
@@ -647,7 +671,7 @@ func TestConnection(ctx context.Context, c Config) (time.Duration, string, error
 	// the discrepancy this check eliminates. No visible body = fail.
 	reply = strings.TrimSpace(reply)
 	if reply == "" {
-		return lat, "", fmt.Errorf("the model returned no content (the request went through, but no text was returned)")
+		return lat, "", attempts, fmt.Errorf("the model returned no content (the request went through, but no text was returned)")
 	}
-	return lat, reply, nil
+	return lat, reply, attempts, nil
 }

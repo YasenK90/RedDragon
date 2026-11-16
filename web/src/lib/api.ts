@@ -56,6 +56,7 @@ import type {
   InterceptRule,
   JudgeConfig,
   JudgeUsage,
+  LLMModelProbe,
   LLMPoolStatus,
   LLMProfile,
   LLMRecordDetail,
@@ -63,6 +64,7 @@ import type {
   LLMRetryOverride,
   LLMRetryPolicy,
   LLMTask,
+  LLMTestAttempt,
   MCPServer,
   MCPTool,
   MissingSkill,
@@ -972,8 +974,9 @@ export const api = {
     session_header_key = "", // non-empty = the test request also carries this custom session header (value is a one-off session id)
     user_agent = "", // non-empty = the test overrides the User-Agent header with this value
   ) =>
-    // reply = the model's actual reply (truncated); the backend marks a profile that replies with nothing as failed
-    post<{ ok: boolean; error?: string; latency_ms?: number; model?: string; reply?: string }>("/llm/test", {
+    // reply = the model's actual reply (truncated); the backend marks a profile that replies with nothing as failed.
+    // attempts = the raw per-HTTP-attempt wire diagnostics (status + clipped body) so a failed test shows which step failed.
+    post<{ ok: boolean; error?: string; latency_ms?: number; model?: string; reply?: string; attempts?: LLMTestAttempt[] }>("/llm/test", {
       provider,
       model,
       base_url,
@@ -1018,13 +1021,24 @@ export const api = {
   // Global retry policy (count + interval for each of the five layers). All zeros = built-in defaults everywhere.
   llmRetryPolicy: () => get<LLMRetryPolicy>("/llm/retry-policy"),
   saveLLMRetryPolicy: (p: LLMRetryPolicy) => post<LLMRetryPolicy>("/llm/retry-policy", p),
-  fetchLLMModels: (provider: string, base_url: string, api_key: string, proxy = "", profile_id?: number) =>
-    post<{ ok: boolean; error?: string; models?: string[] }>("/llm/models", {
+  fetchLLMModels: (provider: string, base_url: string, api_key: string, proxy = "", profile_id?: number, refresh = false) =>
+    post<{
+      ok: boolean;
+      error?: string;
+      models?: string[];
+      // true = the provider has no model-list route at all (404 on every candidate
+      // URL): not a failure — enter the model id manually; chat can still work.
+      unavailable?: boolean;
+      warning?: string;
+      cached?: boolean;
+      attempts?: LLMModelProbe[];
+    }>("/llm/models", {
       provider,
       base_url,
       api_key,
       proxy,
       profile_id,
+      refresh,
     }),
 
   // ---- agents ----

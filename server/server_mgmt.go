@@ -4,6 +4,8 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +19,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"text/template"
 	"text/template/parse"
 	"time"
@@ -2155,11 +2158,22 @@ func (s *Server) pgLLMPoolReset(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, s.llmPoolStatus())
 }
 
+// modelCandidate is one model-discovery URL to probe, with the auth headers to send.
+type modelCandidate struct {
+	url string
+	hdr http.Header
+}
+
 // pgListModels fetches available models from the provider's API endpoint.
 // Supports OpenAI-format (GET /models), Anthropic-format (GET /v1/models) and
 // Ollama (keyless OpenAI-compatible GET /v1/models on the local server); for
 // Anthropic-compatible third parties (e.g. DeepSeek) whose model list lives only on
 // the OpenAI path, it falls back to the OpenAI endpoint at the stripped root.
+//
+// Discovery is never a prerequisite for a working profile: a gateway that does
+// not route any model-list path yields a distinct "unavailable" outcome (enter
+// the model id manually) instead of a hard error, and every probe is reported
+// back for diagnostics.
 func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Provider  string `json:"provider"` // "openai" | "anthropic" | "ollama"
@@ -2167,6 +2181,7 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 		APIKey    string `json:"api_key"`
 		Proxy     string `json:"proxy"`
 		ProfileID *int64 `json:"profile_id"` // fallback: use stored key from this profile
+		Refresh   bool   `json:"refresh"`    // true = bypass the model-list cache
 	}
 	if err := decode(r, &req); err != nil {
 		writeErr(w, 400, err.Error())
@@ -2210,10 +2225,6 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 	// (e.g. DeepSeek) implement /v1/messages under an /anthropic path but expose
 	// the model list only on their OpenAI-format path — so for anthropic we fall
 	// back to the OpenAI endpoint at the stripped root.
-	type candidate struct {
-		url string
-		hdr http.Header
-	}
 	bearerHdr := func() http.Header {
 		h := http.Header{}
 		h.Set("Authorization", "Bearer "+apiKey)
@@ -2226,16 +2237,21 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 		return h
 	}
 
-	var candidates []candidate
+	var candidates []modelCandidate
 	switch provider {
 	case "openai", "openai-responses":
 		// Responses API shares the OpenAI model list at /v1/models; tolerate a full
-		// endpoint URL of either format.
+		// endpoint URL of either format. Multiple candidates: gateways advertise
+		// their base URL inconsistently (root, /v1, custom paths) and many do not
+		// route the bare "/models" path at all ("No route for GET /models"), so every
+		// plausible model-list URL is probed in order instead of guessing one.
 		if baseURL == "" {
 			baseURL = "https://api.openai.com/v1"
 		}
-		b := strings.TrimRight(strings.TrimSuffix(strings.TrimSuffix(baseURL, "/chat/completions"), "/responses"), "/")
-		candidates = append(candidates, candidate{b + "/models", bearerHdr()})
+		hdr := bearerHdr()
+		for _, u := range openAIModelCandidates(baseURL) {
+			candidates = append(candidates, modelCandidate{u, hdr})
+		}
 	case "ollama":
 		// OpenAI-compatible list at {base}/v1/models. Tolerate base URLs with or
 		// without the /v1 suffix (and a full endpoint URL). No auth needed; when a
@@ -2251,20 +2267,30 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 		if apiKey != "" {
 			hdr.Set("Authorization", "Bearer "+apiKey)
 		}
-		candidates = append(candidates, candidate{b + "/models", hdr})
+		candidates = append(candidates, modelCandidate{b + "/models", hdr})
 	default: // anthropic
 		if baseURL == "" {
 			baseURL = "https://api.anthropic.com"
 		}
 		b := strings.TrimRight(strings.TrimSuffix(baseURL, "/v1/messages"), "/")
-		candidates = append(candidates, candidate{b + "/v1/models", anthropicHdr()})
+		candidates = append(candidates, modelCandidate{b + "/v1/models", anthropicHdr()})
 		// Fallback for Anthropic-compatible third parties whose model list lives on
 		// the OpenAI path: strip a trailing /anthropic and try the OpenAI endpoint.
 		if root := strings.TrimRight(strings.TrimSuffix(b, "/anthropic"), "/"); root != b {
 			candidates = append(candidates,
-				candidate{root + "/models", bearerHdr()},
-				candidate{root + "/v1/models", bearerHdr()},
+				modelCandidate{root + "/models", bearerHdr()},
+				modelCandidate{root + "/v1/models", bearerHdr()},
 			)
+		}
+	}
+
+	// Serve a fresh-enough cached list instead of re-probing on every keystroke's
+	// refresh. The cache key uses a key FINGERPRINT (never the key itself) so two
+	// profiles with different keys never share an entry.
+	if !req.Refresh {
+		if models, ok := cachedModelList(provider, baseURL, apiKey, req.Proxy); ok {
+			writeJSON(w, 200, map[string]any{"ok": true, "models": models, "cached": true})
+			return
 		}
 	}
 
@@ -2277,25 +2303,111 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 	}
 	client := &http.Client{Transport: transport, Timeout: 30 * time.Second}
 
-	// Try each candidate; return the first that yields a non-empty model list.
-	var lastErr string
-	emptyOK := false
+	models, probes, emptyOK := probeModelCandidates(r.Context(), client, candidates)
+
+	// Classify the outcome. A gateway that answers 404/405 on EVERY candidate simply
+	// does not expose a model-list route: that must not read as a failure, because
+	// chat completions may work fine — the operator just types the model id by hand
+	// (discovery is never a prerequisite for a working profile).
+	if len(models) == 0 && !emptyOK && allModelProbesUnrouted(probes) {
+		writeJSON(w, 200, map[string]any{
+			"ok":          true,
+			"models":      []string{},
+			"unavailable": true,
+			"warning":     "This provider has no model-list endpoint at the configured base URL (404 on all candidate URLs). Enter the model id manually — the profile works without model discovery.",
+			"attempts":    probes,
+		})
+		return
+	}
+	if len(models) > 0 {
+		cacheModelList(provider, baseURL, apiKey, req.Proxy, models)
+		writeJSON(w, 200, map[string]any{"ok": true, "models": models})
+		return
+	}
+	if emptyOK {
+		writeJSON(w, 200, map[string]any{"ok": true, "models": []string{}, "attempts": probes})
+		return
+	}
+	// Distinguish the actionable failure classes instead of dumping one raw status:
+	// a wrong key (401/403) reads differently from an unreachable endpoint.
+	if msg, auth := modelProbeAuthFailure(probes); auth {
+		writeJSON(w, 200, map[string]any{"ok": false, "error": msg, "attempts": probes})
+		return
+	}
+	lastErr := "no model list received"
+	if len(probes) > 0 {
+		lastErr = probes[len(probes)-1].Detail
+	}
+	writeJSON(w, 200, map[string]any{"ok": false, "error": lastErr, "attempts": probes})
+}
+
+// openAIModelCandidates returns the /models URLs to probe for an OpenAI-format
+// endpoint, most likely first. Gateways advertise their base URL inconsistently:
+// some put the API under /v1 (the OpenAI convention), some serve it at the bare
+// host, some behind a custom path. A pasted full endpoint URL
+// (/chat/completions, /responses) is tolerated like everywhere else. The chat
+// path concatenates the configured base as-is, so nothing here rewrites the
+// chat config — this only widens what model discovery is willing to try.
+func openAIModelCandidates(baseURL string) []string {
+	b := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	b = strings.TrimRight(strings.TrimSuffix(strings.TrimSuffix(b, "/chat/completions"), "/responses"), "/")
+	if b == "" {
+		b = "https://api.openai.com/v1"
+	}
+	u, err := url.Parse(b)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		// Degenerate input: leave it to the network layer to fail with a clear error.
+		return []string{b + "/models"}
+	}
+	host := u.Scheme + "://" + u.Host
+	path := strings.Trim(u.Path, "/")
+	var out []string
+	switch {
+	case path == "":
+		// Bare host: the convention (/v1/models) first, the literal form second.
+		out = append(out, host+"/v1/models", b+"/models")
+	case path == "v1" || strings.HasSuffix(path, "/v1"):
+		out = append(out, b+"/models")
+	default:
+		// Explicit custom path: respect it first, then the host-level convention.
+		out = append(out, b+"/models", host+"/v1/models")
+	}
+	return dedupeStrings(out)
+}
+
+// modelProbe records one candidate model-list request for diagnostics: the UI
+// shows exactly which URL was tried and what came back, so a 404 on
+// "/models" vs "/v1/models" is visible instead of swallowed.
+type modelProbe struct {
+	URL    string `json:"url"`
+	Status int    `json:"status,omitempty"` // 0 = the request never produced an HTTP response
+	Detail string `json:"detail,omitempty"` // transport error or clipped response body
+}
+
+// probeModelCandidates tries each candidate in order and returns the first
+// non-empty model list; otherwise it reports every attempt plus whether a
+// candidate answered 200 with no model ids (emptyOK).
+func probeModelCandidates(ctx context.Context, client *http.Client, candidates []modelCandidate) (models []string, probes []modelProbe, emptyOK bool) {
 	for _, c := range candidates {
-		httpReq, err := http.NewRequestWithContext(r.Context(), http.MethodGet, c.url, nil)
+		probe := modelProbe{URL: c.url}
+		probes = append(probes, probe)
+		p := &probes[len(probes)-1]
+		httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, c.url, nil)
 		if err != nil {
-			lastErr = "failed to build request: " + err.Error()
+			p.Detail = "failed to build request: " + err.Error()
 			continue
 		}
 		httpReq.Header = c.hdr
 		resp, err := client.Do(httpReq)
 		if err != nil {
-			lastErr = "request failed: " + err.Error()
+			p.Detail = "request failed: " + err.Error()
 			continue
 		}
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 		resp.Body.Close()
+		p.Status = resp.StatusCode
 		if resp.StatusCode != http.StatusOK {
-			lastErr = fmt.Sprintf("API returned %d: %s", resp.StatusCode, string(body[:min(len(body), 512)]))
+			p.Detail = fmt.Sprintf("API returned %d: %s", resp.StatusCode, clipStr(string(body), 512))
 			continue
 		}
 		// Both OpenAI and Anthropic return {"data": [{"id": "..."},...]}.
@@ -2305,29 +2417,121 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 			} `json:"data"`
 		}
 		if err := json.Unmarshal(body, &parsed); err != nil {
-			lastErr = "failed to parse response: " + err.Error()
+			p.Detail = "failed to parse response: " + err.Error()
 			continue
 		}
-		models := make([]string, 0, len(parsed.Data))
+		models = make([]string, 0, len(parsed.Data))
 		for _, m := range parsed.Data {
 			if m.ID != "" {
 				models = append(models, m.ID)
 			}
 		}
 		if len(models) > 0 {
-			writeJSON(w, 200, map[string]any{"ok": true, "models": models})
-			return
+			return models, probes, false
 		}
 		emptyOK = true // 200 but no model ids — keep trying other candidates
 	}
-	if emptyOK {
-		writeJSON(w, 200, map[string]any{"ok": true, "models": []string{}})
-		return
+	return nil, probes, emptyOK
+}
+
+// allModelProbesUnrouted reports whether every probe was answered by an HTTP
+// layer that has no model-list route at all (404/405). Transport-level failures
+// (DNS, refused, timeout) and other statuses (401, 500, …) are NOT unrouted:
+// something else is wrong and the raw error must surface.
+func allModelProbesUnrouted(probes []modelProbe) bool {
+	if len(probes) == 0 {
+		return false
 	}
-	if lastErr == "" {
-		lastErr = "no model list received"
+	for _, p := range probes {
+		if p.Status != http.StatusNotFound && p.Status != http.StatusMethodNotAllowed {
+			return false
+		}
 	}
-	writeJSON(w, 200, map[string]any{"ok": false, "error": lastErr})
+	return true
+}
+
+// modelProbeAuthFailure extracts a credential-focused message when any attempt
+// was rejected as unauthenticated (401/403), so "check your API key" is shown
+// instead of an opaque gateway body.
+func modelProbeAuthFailure(probes []modelProbe) (string, bool) {
+	for _, p := range probes {
+		if p.Status == http.StatusUnauthorized || p.Status == http.StatusForbidden {
+			return fmt.Sprintf("authentication failed (HTTP %d): the API key was rejected by this endpoint — check the key and the base URL", p.Status), true
+		}
+	}
+	return "", false
+}
+
+// clipStr cuts s to max runes with an ellipsis (rune-safe for multibyte bodies).
+func clipStr(s string, max int) string {
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	return string(r[:max]) + "…"
+}
+
+// modelListCache remembers successful model-list lookups for a short TTL so the
+// profile form does not re-probe the provider on every refresh. Entries are
+// keyed by provider/base/proxy plus a fingerprint of the API key; the key
+// itself is never stored.
+type modelListCacheEntry struct {
+	models []string
+	at     time.Time
+}
+
+const (
+	modelListTTL      = 10 * time.Minute
+	modelListCacheCap = 128
+)
+
+var modelListCache = struct {
+	sync.Mutex
+	m map[string]modelListCacheEntry
+}{m: make(map[string]modelListCacheEntry)}
+
+func modelListCacheKey(provider, baseURL, apiKey, proxy string) string {
+	sum := sha256.Sum256([]byte(apiKey))
+	return provider + "\x00" + baseURL + "\x00" + hex.EncodeToString(sum[:4]) + "\x00" + proxy
+}
+
+func cachedModelList(provider, baseURL, apiKey, proxy string) ([]string, bool) {
+	modelListCache.Lock()
+	defer modelListCache.Unlock()
+	e, ok := modelListCache.m[modelListCacheKey(provider, baseURL, apiKey, proxy)]
+	if !ok || time.Since(e.at) > modelListTTL {
+		return nil, false
+	}
+	return e.models, true
+}
+
+func cacheModelList(provider, baseURL, apiKey, proxy string, models []string) {
+	modelListCache.Lock()
+	defer modelListCache.Unlock()
+	key := modelListCacheKey(provider, baseURL, apiKey, proxy)
+	if _, exists := modelListCache.m[key]; !exists && len(modelListCache.m) >= modelListCacheCap {
+		// Drop the oldest entry to keep the cache bounded (map iteration order is
+		// random, which is fine: an evicted entry is simply re-probed on demand).
+		for k := range modelListCache.m {
+			delete(modelListCache.m, k)
+			break
+		}
+	}
+	modelListCache.m[key] = modelListCacheEntry{models: models, at: time.Now()}
+}
+
+// dedupeStrings removes duplicates preserving first-occurrence order.
+func dedupeStrings(in []string) []string {
+	seen := make(map[string]struct{}, len(in))
+	out := make([]string, 0, len(in))
+	for _, s := range in {
+		if _, ok := seen[s]; ok {
+			continue
+		}
+		seen[s] = struct{}{}
+		out = append(out, s)
+	}
+	return out
 }
 
 // --- prompt template helpers (Go text/template + catalog whitelist) ---

@@ -1083,6 +1083,19 @@ export interface NotificationDelivery {
 }
 
 // ---- LLM config ----
+// One raw HTTP attempt reported by provider diagnostics (model discovery or the
+// connection test). status 0 = the request never produced an HTTP response
+// (DNS failure, refused connection, TLS error, timeout).
+export interface LLMTestAttempt {
+  status: number;
+  body?: string;
+}
+// One model-discovery candidate URL probe: which URL was tried and what came back.
+export interface LLMModelProbe {
+  url: string;
+  status?: number;
+  detail?: string;
+}
 export interface LLMProfile {
   id: string;
   name: string;

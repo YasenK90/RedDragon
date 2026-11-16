@@ -1572,14 +1572,17 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 	// Retry params do [not] go into the connection test: the test has a 30s hard timeout, and stacking the configured retry counts/long intervals on top
 	// would only turn a perfectly usable endpoint into a "timeout failure". The test asks "does this endpoint work at all"; retry pacing
 	// is a runtime concern.
-	lat, reply, err := agent.TestConnection(r.Context(), cfg)
+	lat, reply, attempts, err := agent.TestConnectionDiagnostics(r.Context(), cfg)
 	if err != nil {
-		writeJSON(w, 200, map[string]any{"ok": false, "error": err.Error()})
+		// The raw per-HTTP-attempt diagnostics travel with the error: the UI can show
+		// exactly what the endpoint answered (status + body) instead of a single
+		// opaque failure message.
+		writeJSON(w, 200, map[string]any{"ok": false, "error": err.Error(), "attempts": attempts})
 		return
 	}
 	// Return the model's actual reply so a "passed" test has evidence: you can see it really spoke, not just an HTTP 200.
 	writeJSON(w, 200, map[string]any{
-		"ok": true, "latency_ms": lat.Milliseconds(), "model": cfg.Model, "reply": truncateReply(reply),
+		"ok": true, "latency_ms": lat.Milliseconds(), "model": cfg.Model, "reply": truncateReply(reply), "attempts": attempts,
 	})
 }
 
