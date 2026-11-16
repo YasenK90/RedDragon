@@ -43,15 +43,29 @@ func TestKnowledgeDocsAndKeywordSearch(t *testing.T) {
 		t.Fatalf("no-match search: hits=%d err=%v", len(hits), err)
 	}
 
-	// Categories + doc counts
+	// Categories + doc counts: the shared test DB accumulates rows across runs,
+	// so assert on deltas and membership, not absolute numbers.
 	cats, err := d.ListKnowledgeCategories(0)
-	if err != nil || len(cats) != 2 {
-		t.Fatalf("ListKnowledgeCategories: %v %v", cats, err)
+	if err != nil {
+		t.Fatalf("ListKnowledgeCategories: %v", err)
+	}
+	found := map[string]bool{}
+	for _, c := range cats {
+		found[c] = true
+	}
+	if !found["vuln-patterns"] || !found["scopes"] {
+		t.Fatalf("expected categories missing: %v", cats)
+	}
+	gBefore, tkBefore, _ := d.KnowledgeDocCount()
+	extra, err := d.AddKnowledgeDoc(&KnowledgeDoc{Scope: "global", Category: "tmp", Title: "delta doc", Content: "x"})
+	if err != nil {
+		t.Fatalf("AddKnowledgeDoc delta: %v", err)
 	}
 	g, tk, err := d.KnowledgeDocCount()
-	if err != nil || g != 2 || tk != 0 {
-		t.Fatalf("KnowledgeDocCount: %d %d %v", g, tk, err)
+	if err != nil || g != gBefore+1 || tk != tkBefore {
+		t.Fatalf("KnowledgeDocCount delta: %d (want %d) %d (want %d) err=%v", g, gBefore+1, tk, tkBefore, err)
 	}
+	_ = d.DeleteKnowledgeDoc(extra)
 
 	// Retrieval log round-trip (best-effort write, must be readable)
 	d.AddKnowledgeRetrievalLog(0, "worker", "default credentials", "global", "keyword", 5, 1, []int64{id})

@@ -28,8 +28,13 @@ func (s *Server) bootstrapRBAC() {
 	}
 }
 
-// sAudit records a best-effort audit entry (never blocks the action).
+// sAudit records a best-effort audit entry (never blocks the action, and
+// tolerates partially-constructed servers — minimal test fixtures build a
+// Server without a data source).
 func (s *Server) sAudit(r *http.Request, actor, category, action, result, message string, detail map[string]any) {
+	if s == nil || s.m == nil || s.m.pg == nil {
+		return
+	}
 	s.m.pg.RecordAudit(actor, category, action, result, clientIP(r, s.trustedProxies), message, detail)
 }
 
