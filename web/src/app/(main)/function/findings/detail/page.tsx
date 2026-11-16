@@ -26,6 +26,7 @@ import { statusMeta } from "@/lib/status";
 import type { Finding, FindingStatus, Severity } from "@/lib/types";
 
 import { VerificationBadge } from "../_components/findings-table";
+import { FindingAnalysisTab } from "./enrichment";
 import { FindingLineageView } from "./lineage";
 
 const SEVERITIES: Severity[] = ["critical", "high", "medium", "low"];
@@ -155,6 +156,7 @@ function FindingDetailInner() {
         </div>
         <TabsList>
           <TabsTrigger value="overview">Overview</TabsTrigger>
+          <TabsTrigger value="analysis">Analysis</TabsTrigger>
           <TabsTrigger value="lineage">Exploration graph</TabsTrigger>
         </TabsList>
       </header>
@@ -357,6 +359,11 @@ function FindingDetailInner() {
               </CardContent>
             </Card>
           </div>
+        </TabsContent>
+
+        {/* Analysis: AI/human enrichment overlay + verbatim reproduction + evidence screenshots (RedDragon) */}
+        <TabsContent value="analysis" className="mt-0">
+          <FindingAnalysisTab finding={finding} />
         </TabsContent>
 
         {/* Exploration graph: the attack chain traced back from the task's initial node to this finding's node */}

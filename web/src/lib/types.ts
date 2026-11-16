@@ -492,6 +492,22 @@ export interface FindingAsset {
   label: string;
 }
 
+// ReproductionStep is one verbatim step of a finding's structured exploitation
+// record (RedDragon Phase 2B). Requests/responses are raw HTTP messages the
+// worker captured in-situ; rendered as-is in reports.
+export interface ReproductionStep {
+  request: string;
+  response?: string;
+  expected?: string;
+  proves?: string;
+  exchange_id?: string;
+}
+export interface Reproduction {
+  entry_point?: string;
+  prerequisites?: string[];
+  steps?: ReproductionStep[];
+  provenance?: string;
+}
 export interface Finding {
   traffic_count?: number;
   evidence_version?: number;
@@ -511,6 +527,7 @@ export interface Finding {
   summary: string;
   evidence: string;
   report?: string; // detailed report (Markdown); returned only by the detail endpoint, empty in lists
+  reproduction?: Reproduction; // structured, verbatim exploitation record (detail endpoint only); null when none
   intent_id?: string;
   param_id?: string;
   task_id?: string;
@@ -519,6 +536,82 @@ export interface Finding {
   inherited?: boolean;
   assets?: FindingAsset[];
   ts: string;
+}
+
+// ---- RedDragon finding enrichment + evidence (Phase 2B/2C) ----
+export interface FindingEnrichment {
+  finding_id?: number;
+  name?: string;
+  target?: string;
+  module?: string;
+  severity?: string; // human override; empty = use the finding's
+  status?: string; // open | confirmed | fixed | false_positive | ignored
+  cvss_score?: number;
+  cvss_vector?: string;
+  cvss_metrics?: Record<string, string>;
+  description?: string[];
+  test_process?: { type: string; content: string }[];
+  risk_analysis?: string[];
+  remediation?: string[];
+  source?: string; // ai | manual
+  updated_at?: string;
+}
+export interface FindingEvidence {
+  id: number;
+  finding_id: number;
+  filename: string;
+  caption: string;
+  step_index: number; // reproduction step number (0 = overview)
+  sort_order: number;
+  created_at: string;
+}
+
+// ---- RedDragon deliverable reporting (Phase 2A) ----
+export interface ReportJob {
+  status: "idle" | "generating" | "done" | "failed";
+  filename?: string;
+  error?: string;
+  started_at?: string;
+}
+export interface EnrichJob {
+  status: "idle" | "analyzing" | "done" | "failed";
+  error?: string;
+  started_at?: string;
+  enrichment?: FindingEnrichment;
+}
+export interface ReportPerson {
+  name: string;
+  role: string;
+  contact: string;
+}
+export interface ReportSettings {
+  company_name: string;
+  company_name_en: string;
+  logo_path: string;
+  personnel: ReportPerson[];
+  cvss_version: string;
+  updated_at?: string;
+}
+export interface ReportTemplate {
+  id: number;
+  name: string;
+  company_name: string;
+  company_name_en: string;
+  logo_path: string;
+  personnel: ReportPerson[];
+  cvss_version: string;
+  locale: string;
+  created_at?: string;
+  updated_at?: string;
+}
+export interface ReportRecord {
+  id: number;
+  task_id?: string;
+  task_desc: string;
+  filename: string;
+  size: number;
+  company: string;
+  created_at: string;
 }
 
 // FindingsPage is the server-side paginated response of the findings list.
@@ -1395,7 +1488,6 @@ export type TaskCredential = TaskCredentialInput & {
   created_at: string;
   updated_at: string;
 };
-
 
 export interface AssetInterceptRule {
   id: number;
