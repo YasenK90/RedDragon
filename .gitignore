@@ -25,7 +25,9 @@ web/next-env.d.ts
 *.swo
 
 # docs
-/docs/
+# docs are ignored upstream, except the RedDragon integration deliverables:
+/docs/*
+!docs/redragon
 
 # os
 .DS_Store
