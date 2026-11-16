@@ -40,6 +40,14 @@ type DBFinding struct {
 
 	Counterevidence     string // what was tested and did not work; optional, "" = not given
 	ConfidenceRationale string // why the conclusion holds; optional, "" = not given
+
+	// Reproduction is the structured, verbatim exploitation record the worker
+	// optionally attaches at report_finding time (entry point, prerequisites,
+	// exact request/response steps, provenance). NULL when absent — reports and
+	// the finding detail fall back to the Evidence markdown. Only populated by
+	// GetFinding, never by list queries. (RedDragon Phase 2B, ported from
+	// AntiFox under AGPL-3.0.)
+	Reproduction json.RawMessage
 }
 
 // Finding triage states (findings.status).
@@ -649,17 +657,21 @@ func (d *DB) FindingStats() (*FindingStats, error) {
 
 // GetFinding returns a single finding row (with task_description joined and the
 // full Markdown report), or nil when no row has that id. Unlike the list queries
-// it also selects `report` — that column is only needed on the detail page.
+// it also selects `report` and `reproduction` — detail-page-only columns.
 func (d *DB) GetFinding(id int64) (*DBFinding, error) {
 	f := &DBFinding{}
 	var aidsJSON string
-	err := d.QueryRow(`SELECT `+findingSelectCols+`, COALESCE(f.report, '')
+	var repro []byte // nullable: NULL → f.Reproduction stays nil
+	err := d.QueryRow(`SELECT `+findingSelectCols+`, COALESCE(f.report, ''), f.reproduction
 		FROM findings f
 		LEFT JOIN tasks t ON f.task_id = t.id
 		WHERE f.id = $1`, id).Scan(
 		&f.ID, &f.TaskID, &f.NodeID, &f.VulnClass, &f.Name, &f.Severity,
 		&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.CreatedAt,
-		&f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.PoELevel, &f.VerificationStatus, &f.VerificationNote, &f.Counterevidence, &f.ConfidenceRationale, &f.TrafficCount, &f.Report)
+		&f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.PoELevel, &f.VerificationStatus, &f.VerificationNote, &f.Counterevidence, &f.ConfidenceRationale, &f.TrafficCount, &f.Report, &repro)
+	if len(repro) > 0 {
+		f.Reproduction = json.RawMessage(repro)
+	}
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -668,6 +680,25 @@ func (d *DB) GetFinding(id int64) (*DBFinding, error) {
 	}
 	_ = json.Unmarshal([]byte(aidsJSON), &f.AssetIDs)
 	return f, nil
+}
+
+// SetFindingReproduction stores the structured, verbatim exploitation record on
+// a finding (RedDragon Phase 2B). reproduction must be a JSON document matching
+// the report_finding tool's `reproduction` schema; empty string clears it. The
+// finding row's evidence_version is NOT bumped: reproduction is authored
+// alongside the evidence by the same tool call and consumers treat the pair as
+// one unit.
+func (d *DB) SetFindingReproduction(findingID int64, reproduction json.RawMessage) error {
+	repro := strings.TrimSpace(string(reproduction))
+	if repro == "" || repro == "null" {
+		_, err := d.Exec(`UPDATE findings SET reproduction = NULL WHERE id = $1`, findingID)
+		return err
+	}
+	if !json.Valid([]byte(repro)) {
+		return fmt.Errorf("reproduction: invalid JSON")
+	}
+	_, err := d.Exec(`UPDATE findings SET reproduction = $2::jsonb WHERE id = $1`, findingID, repro)
+	return err
 }
 
 // DeleteFinding removes a finding entirely: the standalone findings row and its

@@ -280,3 +280,37 @@ WHERE key=$1 AND system AND NOT(COALESCE(schema->'properties','{}'::jsonb) ? $2)
 		return
 	}
 }
+
+// seedFindingReproductionSchema adds the optional structured `reproduction`
+// property to the report_finding schema of existing databases (RedDragon
+// Phase 2B; SeedTool is first-insert only). Same idempotency rules as
+// seedFindingEvidenceSchema: added only when the stored schema lacks it, user
+// edits preserved.
+func (s *Server) seedFindingReproductionSchema() {
+	for _, seed := range agent.BuiltinToolSeeds() {
+		if seed.Key != "report_finding" {
+			continue
+		}
+		raw, err := json.Marshal(seed.Schema)
+		if err != nil {
+			log.Printf("[reproduction] report_finding schema: %v", err)
+			return
+		}
+		var obj map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &obj); err != nil {
+			return
+		}
+		var properties map[string]json.RawMessage
+		if err := json.Unmarshal(obj["properties"], &properties); err != nil {
+			return
+		}
+		if len(properties["reproduction"]) == 0 {
+			return
+		}
+		if _, err := s.m.pg.Exec(`UPDATE tools SET schema=jsonb_set(schema,ARRAY['properties','reproduction'],$2::jsonb,true),updated_at=now()
+WHERE key=$1 AND system AND NOT(COALESCE(schema->'properties','{}'::jsonb) ? 'reproduction')`, "report_finding", string(properties["reproduction"])); err != nil {
+			log.Printf("[reproduction] upgrade report_finding: %v", err)
+		}
+		return
+	}
+}

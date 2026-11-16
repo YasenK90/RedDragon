@@ -46,7 +46,21 @@ type Server struct {
 	ctx    context.Context
 
 	skillDir string // root directory for skill subdirectories
+	dataDir  string // platform data root (reports/, report_assets/evidence/, tasks/, transcripts/)
 	jwtKey   []byte // HS256 signing key loaded from / generated into keyDir/jwt.key
+
+	// reportMu/reportJobs track async deliverable-report generation per task
+	// (RedDragon reporting): POST /api/report/generate starts a job, the task
+	// detail and reports pages poll status. In-memory like chatBusy: a restart
+	// drops in-flight jobs and the user simply generates again.
+	reportMu   sync.Mutex
+	reportJobs map[string]*reportJob
+
+	// enrichMu/enrichJobs track async per-finding AI enrichment the same way
+	// (POST /api/exploration/findings/{id}/enrich). Persisted enrichment is the
+	// durable state; these only carry the live run.
+	enrichMu   sync.Mutex
+	enrichJobs map[int64]*enrichJob
 
 	scrubSecrets bool // drop ARTEX_PG_DSN and the API keys from the environment once read (binary only)
 
@@ -158,13 +172,19 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	if err != nil {
 		log.Fatalf("[auth] JWT key: %v", err)
 	}
-	s := &Server{m: m, engine: NewEngine(m), ctx: ctx, skillDir: skillDir, jwtKey: key, chatBusy: map[string]bool{},
+	s := &Server{m: m, engine: NewEngine(m), ctx: ctx, skillDir: skillDir, dataDir: dataDir, jwtKey: key, chatBusy: map[string]bool{},
 		chatCancel: map[string]context.CancelCauseFunc{}, triggerQ: map[string][]triggeredRun{},
 		triggerActive: map[string]int{}, triggerCfg: map[string]triggerBehavior{},
 		profChatAgents: map[int64]*agent.ChatAgent{},
 		provByProfile:  map[int64]*provEntry{}, llmHealth: newLLMHealthRegistry(m.pg),
 		taskAgents: map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1),
-		loginLimit: newLoginLimiter(time.Now)}
+		loginLimit: newLoginLimiter(time.Now), reportJobs: map[string]*reportJob{},
+		enrichJobs: map[int64]*enrichJob{}}
+	// Materialize the editable report-generation skill (skeleton + prompts) under
+	// the skill dir once: writes only MISSING files, so user edits survive restarts.
+	if err := report.SeedSkillFiles(skillDir); err != nil {
+		log.Printf("[report] skill seed: %v", err)
+	}
 	for _, o := range opts {
 		o(s)
 	}
@@ -801,6 +821,16 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/exploration/findings/{id}/retests", s.startFindingRetest)
 	mux.HandleFunc("PATCH /api/exploration/findings/{id}", s.patchFinding)
 	mux.HandleFunc("DELETE /api/exploration/findings/{id}", s.deleteFinding)
+	// RedDragon finding enrichment + evidence screenshots (Phase 2B/2C)
+	mux.HandleFunc("GET /api/exploration/findings/{id}/enrichment", s.findingEnrichmentGet)
+	mux.HandleFunc("PATCH /api/exploration/findings/{id}/enrichment", s.findingEnrichmentPatch)
+	mux.HandleFunc("POST /api/exploration/findings/{id}/enrich", s.findingEnrich)
+	mux.HandleFunc("GET /api/exploration/findings/{id}/enrich/status", s.findingEnrichStatus)
+	mux.HandleFunc("POST /api/exploration/findings/{id}/evidence", s.uploadFindingEvidence)
+	mux.HandleFunc("GET /api/exploration/findings/{id}/evidence", s.listFindingEvidence)
+	mux.HandleFunc("PATCH /api/exploration/findings/{id}/evidence/{eid}", s.updateFindingEvidence)
+	mux.HandleFunc("DELETE /api/exploration/findings/{id}/evidence/{eid}", s.deleteFindingEvidence)
+	mux.HandleFunc("GET /api/exploration/findings/{id}/evidence/{file}", s.serveFindingEvidence)
 	mux.HandleFunc("GET /api/exploration/intents", s.intents)
 	mux.HandleFunc("GET /api/exploration/graph", s.explorationGraph)
 	mux.HandleFunc("GET /api/exploration/nodes", s.explorationNodes)
@@ -848,6 +878,21 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/notify/deliveries/{id}/retry", s.notifyRetryDelivery)
 	mux.HandleFunc("POST /api/settings/web-search/test", s.testWebSearch)
 	mux.HandleFunc("GET /api/report", s.getReport)
+	// RedDragon deliverable-report pipeline (docx/md) + report management
+	mux.HandleFunc("POST /api/report/generate", s.generateReport)
+	mux.HandleFunc("GET /api/report/status", s.reportStatus)
+	mux.HandleFunc("GET /api/report/download", s.downloadReport)
+	mux.HandleFunc("GET /api/report-settings", s.getReportSettings)
+	mux.HandleFunc("PUT /api/report-settings", s.putReportSettings)
+	mux.HandleFunc("POST /api/report-assets/logo", s.uploadReportLogo)
+	mux.HandleFunc("GET /api/report-assets/{file}", s.serveReportAsset)
+	mux.HandleFunc("GET /api/reports", s.listReports)
+	mux.HandleFunc("GET /api/reports/{id}/download", s.downloadReportByID)
+	mux.HandleFunc("DELETE /api/reports/{id}", s.deleteReportByID)
+	mux.HandleFunc("GET /api/report-templates", s.listReportTemplates)
+	mux.HandleFunc("POST /api/report-templates", s.createReportTemplate)
+	mux.HandleFunc("PUT /api/report-templates/{id}", s.updateReportTemplate)
+	mux.HandleFunc("DELETE /api/report-templates/{id}", s.deleteReportTemplate)
 	mux.HandleFunc("GET /api/chat/mentions", s.searchChatMentions)
 	mux.HandleFunc("POST /api/chat", s.chat)
 	mux.HandleFunc("POST /api/chat/upload", s.chatUpload) // upload method 1: files land in uploads/ under the conversation/task work dir
@@ -2506,6 +2551,13 @@ func (s *Server) patchFinding(w http.ResponseWriter, r *http.Request) {
 		}
 		if !notified && from != *body.Status {
 			log.Printf("[notify] status-change event not registered finding=%d %s→%s (status was updated)", id, from, *body.Status)
+		}
+		// Confirm-triggers-enrich (RedDragon Phase 2C): triaging a finding to
+		// "confirmed" kicks off a background AI enrichment when none exists yet, so
+		// the structured report prose is ready by the time the report is generated.
+		// Best-effort and async — triage never blocks on the LLM.
+		if *body.Status == db.FindingConfirmed && from != db.FindingConfirmed {
+			go s.maybeAutoEnrich(id, "")
 		}
 	}
 	if body.Severity != nil {
