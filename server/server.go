@@ -185,6 +185,9 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	if err := report.SeedSkillFiles(skillDir); err != nil {
 		log.Printf("[report] skill seed: %v", err)
 	}
+	// RBAC bootstrap (RedDragon Phase 2G): seed catalog + system roles; migrate the
+	// legacy settings password into the builtin admin when no users exist yet.
+	s.bootstrapRBAC()
 	for _, o := range opts {
 		o(s)
 	}
@@ -823,6 +826,19 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/exploration/findings/{id}/retests", s.startFindingRetest)
 	mux.HandleFunc("PATCH /api/exploration/findings/{id}", s.patchFinding)
 	mux.HandleFunc("DELETE /api/exploration/findings/{id}", s.deleteFinding)
+	// RedDragon RBAC + audit (Phase 2G)
+	mux.HandleFunc("GET /api/rbac/me", s.rbacMe)
+	mux.HandleFunc("GET /api/rbac/metadata", s.rbacMetadata)
+	mux.HandleFunc("GET /api/rbac/users", s.rbacUsersList)
+	mux.HandleFunc("POST /api/rbac/users", s.rbacUserCreate)
+	mux.HandleFunc("PUT /api/rbac/users/{id}", s.rbacUserUpdate)
+	mux.HandleFunc("PUT /api/rbac/users/{id}/password", s.rbacUserPassword)
+	mux.HandleFunc("DELETE /api/rbac/users/{id}", s.rbacUserDelete)
+	mux.HandleFunc("GET /api/rbac/roles", s.rbacRolesList)
+	mux.HandleFunc("POST /api/rbac/roles", s.rbacRoleSave)
+	mux.HandleFunc("PUT /api/rbac/roles/{id}", s.rbacRoleSave)
+	mux.HandleFunc("DELETE /api/rbac/roles/{id}", s.rbacRoleDelete)
+	mux.HandleFunc("GET /api/audit-logs", s.auditLogs) // platform audit trail (distinct from the per-task guard /api/audit)
 	// RedDragon knowledge base (Phase 2D)
 	mux.HandleFunc("GET /api/knowledge", s.listKnowledge)
 	mux.HandleFunc("POST /api/knowledge", s.createKnowledge)
@@ -2640,6 +2656,7 @@ func (s *Server) deleteFinding(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
+	s.sAudit(r, s.approver(r), "finding", "delete", "success", "deleted finding", map[string]any{"finding_id": id})
 	if n == 0 {
 		writeErr(w, 404, "finding not found")
 		return

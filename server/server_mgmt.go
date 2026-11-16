@@ -171,6 +171,9 @@ func (s *Server) pgDeleteTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, err := s.m.DeleteTask(id, opts)
+	if err == nil {
+		s.sAudit(r, s.approver(r), "task", "delete", "success", "deleted task "+id, nil)
+	}
 	if err != nil {
 		var committed *taskDeleteCommittedError
 		if errors.As(err, &committed) {
