@@ -1,32 +1,50 @@
 <div align="center">
 
-<img src="web/public/logo.svg" width="84" alt="ARTEX logo" />
+<img src="web/public/logo.svg" width="84" alt="RedDragon logo" />
 
-# ARTEX
+# RedDragon
 
-**Autonomous penetration testing that keeps its receipts.**
+**Autonomous AI penetration testing that keeps its receipts — and delivers the report.**
 
-(upstream: [Autumn-27/ARTEX](https://github.com/Autumn-27), AGPL-3.0)
+Built on [ARTEX](https://github.com/BaaRai/ARTEX) (by Autumn-27, AGPL-3.0) with select improvements
+integrated from [AntiFox](https://github.com/AntiFox-AI/antifox) (AGPL-3.0 fork of ARTEX v0.1.1;
+its AGPL provenance and thanks to upstream are preserved here).
 
-Self-hosted multi-agent offensive security. A planner explores, workers run real tools,
-and every finding stays bound to the assets and HTTP traffic that prove it.
-
-[![Release](https://img.shields.io/github/v/release/BaaRai/ARTEX?label=release&color=6b34db)](https://github.com/BaaRai/ARTEX/releases)
-[![License](https://img.shields.io/github/license/BaaRai/ARTEX?color=6b34db)](LICENSE)
-[![CI](https://github.com/BaaRai/ARTEX/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/BaaRai/ARTEX/actions/workflows/ci.yml)
-[![Go](https://img.shields.io/github/go-mod/go-version/BaaRai/ARTEX?color=6b34db)](go.mod)
-
-[Quick start](#quick-start) · [Screenshots](#screenshots) · [How it works](#how-it-works) · [Install](#installation) · [Configuration](#configuration) · [Security](SECURITY.md)
+Self-hosted multi-agent offensive security: a planner explores, workers run real tools, every
+finding stays bound to the assets and HTTP traffic that prove it — and deliverable DOCX reports,
+structured exploitation records, finding enrichment, a pgvector knowledge base and hardened
+multi-provider LLM support come out of the box.
 
 </div>
 
 ---
 
-ARTEX is a self-hosted, LLM-driven penetration testing platform. It is not a chat wrapper around
+RedDragon is a self-hosted, LLM-driven penetration testing platform. It is not a chat wrapper around
 a scanner: a planner splits a goal into intents, workers execute them with real tools, and the
 results are written back into **two linked graphs**: one for what you know about the target, one
 for how the test is progressing. Every finding can carry the captured request and response that
 justify it, and every autonomous action passes through scope rules, approval gates and budgets.
+
+- **It explores, it doesn't chat.** Goal decomposition, intent dispatch, worker execution and
+  write-back form a closed loop that keeps advancing until the goal is proven.
+- **Two graphs, one audit trail.** The shared asset graph says *what exists*; the per-task
+  exploration graph says *what was tried, what it produced, and why*. Anchors link the two.
+- **Findings with evidence.** A recording MITM proxy and a browser extension capture real traffic;
+  findings, evidence quotes and retests are tied to the exact request/response.
+- **Deliverable reporting.** Evidence-backed DOCX reports (TOC, page numbers, CVSS chapter,
+  per-step screenshots, 3 locales) assembled from the worker's verbatim reproduction records —
+  never AI-reconstructed PoCs.
+- **Task-aware knowledge base.** Global security knowledge + per-task material with pgvector
+  semantic search (keyword fallback), retrieval audit logs and strict task separation.
+- **Reliable provider support.** Provider-aware model discovery that tolerates gateways without a
+  model-list route (no more "No route for GET /models"), per-step connection diagnostics,
+  failover chains, session headers for sticky-routing gateways.
+- **Autonomy with brakes.** Human-in-the-loop approvals, argv-prefix rules, scope/deny gates,
+  token and turn budgets, a target noise governor, and prompt-injection framing on tool output.
+- **Multi-user optional.** The legacy single-admin login is untouched; named accounts with
+  server-side RBAC enforcement and a platform audit trail are available when needed.
+- **Self-hosted and model-agnostic.** One Go binary with the Next.js UI embedded, PostgreSQL,
+  your own Anthropic/OpenAI-compatible endpoint, or a local Ollama.
 
 - **It explores, it doesn't chat.** Goal decomposition, intent dispatch, worker execution and
   write-back form a closed loop that keeps advancing until the goal is proven.
@@ -42,6 +60,13 @@ justify it, and every autonomous action passes through scope rules, approval gat
 ---
 
 ## Quick start
+
+> **RedDragon note:** the release/attestation steps below describe the upstream ARTEX flow.
+> RedDragon builds from this repository: `NEXT_EXPORT=1 (cd web && npx next build)` once, then
+> `go build -tags embedui -o artex ./cmd/artex` (the binary keeps the `artex` name so existing
+> start scripts keep working). Docker users: `docker compose up -d` (the compose file now uses
+> the pgvector-enabled Postgres image for the knowledge base, and the image installs
+> python-docx for DOCX reports).
 
 ```bash
 git clone https://github.com/BaaRai/ARTEX.git

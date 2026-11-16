@@ -69,7 +69,6 @@ func TestRBACFlow(t *testing.T) {
 		t.Fatalf("legacy /rbac/me: %d %v", code, out)
 	}
 
-
 	// 2) the builtin admin account (username admin) logs in with the same password.
 	code, out = call("POST", "/api/auth/login", "", map[string]any{"username": "admin", "password": "legacy-admin-password"})
 	if code != 200 {

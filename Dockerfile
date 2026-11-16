@@ -110,6 +110,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates ripgrep curl wget vim git jq unzip xz-utils \
       dnsutils iputils-ping netcat-openbsd inetutils-telnet whois nmap \
     && rm -rf /var/lib/apt/lists/*
+# python-docx (RedDragon): the deliverable DOCX report renderer (embedded
+# report/pybuilder/report_builder.py) needs it at runtime. Without it the
+# report pipeline falls back to the markdown-zip deliverable.
+RUN pip install --no-cache-dir python-docx
 # Node 22 from the official nodejs.org tarball, verified against its SHASUMS256.txt:
 # bookworm's apt nodejs is 18, Playwright requires >=20, and 20 is end-of-life.
 # 22 matches the CI and release workflows.

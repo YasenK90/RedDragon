@@ -3,11 +3,11 @@ import packageJson from "../../package.json";
 const currentYear = new Date().getFullYear();
 
 export const APP_CONFIG = {
-  name: "ARTEX",
+  name: "RedDragon",
   version: packageJson.version,
-  copyright: `© ${currentYear}, ARTEX.`,
+  copyright: `© ${currentYear}, RedDragon — based on ARTEX (AGPL-3.0).`,
   meta: {
-    title: "ARTEX — Autonomous Penetration Testing Console",
-    description: "Console for the LLM-driven autonomous penetration testing system",
+    title: "RedDragon — Autonomous AI Penetration Testing Platform",
+    description: "Autonomous AI penetration testing: ARTEX's dual-graph architecture with RedDragon reporting, knowledge and provider improvements",
   },
 };
