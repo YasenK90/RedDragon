@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"iter"
 	"log"
+	"net/http"
+	"net/url"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -730,6 +733,92 @@ func (s *Server) invalidateTaskAgents() {
 	s.taskAgentMu.Unlock()
 }
 
+// taskProxyEnv resolves the Bash proxy env for THIS task (RedDragon Phase 2F,
+// per-task egress override): "" (default) = the global capture configuration;
+// "direct" = no proxy (the task's Bash traffic leaves uncaptured); "proxy" =
+// force the proxy — when capture is off, Bash points straight at the global
+// egress proxy (uncaptured but proxied). The target gate / intercept rules are
+// unaffected: they gate tool calls, not network routes.
+func (s *Server) taskProxyAddr(t *Task) (addr, ca string) {
+	addr, ca = s.m.ProxyAddr(), s.m.ProxyCACert()
+	switch t.Egress {
+	case "direct":
+		return "", ""
+	case "proxy":
+		if addr == "" {
+			if gp := strings.TrimSpace(s.m.GlobalProxy()); gp != "" {
+				return gp, ""
+			}
+		}
+	}
+	return addr, ca
+}
+
+// PUT /api/tasks/{id}/egress — set the per-task egress override (RedDragon 2F).
+// Takes effect on the task's NEXT agent construction; a running intent keeps
+// its current route.
+func (s *Server) setTaskEgress(w http.ResponseWriter, r *http.Request) {
+	t := s.m.ResolveTask(r.PathValue("id"))
+	if t == nil {
+		writeErr(w, 404, "no such task")
+		return
+	}
+	var body struct {
+		Egress string `json:"egress"`
+	}
+	if err := decode(r, &body); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	id, _ := strconv.ParseInt(t.ID, 10, 64)
+	if err := s.m.pg.SetTaskEgress(id, strings.TrimSpace(body.Egress)); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	t.Egress = strings.TrimSpace(body.Egress)
+	writeJSON(w, 200, map[string]any{"ok": true, "egress": t.Egress})
+}
+
+// POST /api/tasks/egress-test — probe egress: echo this host's public IP direct
+// and (when a global egress proxy is configured) through the proxy, so the
+// operator sees exactly which route each task's traffic would take.
+func (s *Server) egressTest(w http.ResponseWriter, r *http.Request) {
+	type probe struct {
+		Route string `json:"route"`
+		IP    string `json:"ip,omitempty"`
+		Error string `json:"error,omitempty"`
+	}
+	run := func(client http.Client) (string, string) {
+		ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
+		defer cancel()
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.ipify.org", nil)
+		if err != nil {
+			return "", err.Error()
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return "", err.Error()
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 64))
+		return strings.TrimSpace(string(b)), ""
+	}
+	out := []probe{}
+	ip, errMsg := run(http.Client{Timeout: 15 * time.Second})
+	out = append(out, probe{Route: "direct", IP: ip, Error: errMsg})
+	if gp := strings.TrimSpace(s.m.GlobalProxy()); gp != "" {
+		pu, err := url.Parse(gp)
+		var ip2, err2 string
+		if err != nil {
+			ip2, err2 = "", "invalid proxy URL"
+		} else {
+			ip2, err2 = run(http.Client{Timeout: 15 * time.Second, Transport: &http.Transport{Proxy: http.ProxyURL(pu)}})
+		}
+		out = append(out, probe{Route: "proxy", IP: ip2, Error: err2})
+	}
+	writeJSON(w, 200, map[string]any{"probes": out})
+}
+
 func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	s.taskAgentMu.Lock()
 	defer s.taskAgentMu.Unlock()
@@ -750,7 +839,8 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	wk.SetMaxTokens(workerRuntime.maxTokens)       // as above, the output cap also follows the currently active profile
 	wk.SetNoaEnabled(s.m.NoaCompactionEnabled)     // experimental: noa context compaction (platform-level switch, read every run)
 	wk.SetRunTimeout(time.Duration(s.agentRunSeconds("worker")) * time.Second)
-	wk.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
+	bashAddr, bashCA := s.taskProxyAddr(t)
+	wk.SetProxy(bashAddr, bashCA)
 	wk.SetWebSearch(s.webSearchFor("worker"))
 	wk.SetConstraintInject(s.constraintInjectWorker) // operation-constraint injection into the worker (configurable, on by default)
 	pl := agent.NewPlanner(plannerRuntime, "task-router", s.m.dir, tx, plannerRuntime.CompactionWindow(), s.agentMaxTurns("planner"))
@@ -762,7 +852,7 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	pl.SetNoaEnabled(s.m.NoaCompactionEnabled) // experimental: noa context compaction (platform-level switch, read every run)
 	pl.SetKillWork(s.engine.KillWork)
 	pl.SetSteerWork(s.engine.SteerWork)
-	pl.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
+	pl.SetProxy(bashAddr, bashCA)
 	pl.SetWebSearch(s.webSearchFor("planner"))
 	pl.SetConstraintInject(s.constraintInjectPlanner) // operation-constraint injection into the planner (configurable, on by default)
 	// cold-digest §7: background compaction of cold nodes. This per-task planner set
@@ -778,7 +868,7 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	main.SetNonStreaming(mainRuntime.nonStreaming)
 	main.SetMaxTokens(mainRuntime.maxTokens)
 	main.SetNoaEnabled(s.m.NoaCompactionEnabled) // experimental: noa context compaction (platform-level switch, read every run)
-	main.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
+	main.SetProxy(bashAddr, bashCA)
 	main.SetWebSearch(s.webSearchFor("mainagent"))
 	main.SetSteerWork(s.engine.SteerWork) // steer_work: real-time course correction on running work by a human
 	bundle := &taskAgentBundle{
