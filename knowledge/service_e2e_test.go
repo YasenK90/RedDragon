@@ -472,3 +472,32 @@ func TestConfigStaleMatrix(t *testing.T) {
 		}
 	}
 }
+
+// TestNVIDIADialectInferredFromModelPrefix: an older UI save could leave the
+// provider marker empty while the model is an nvidia/ one — the service must
+// infer the NVIDIA dialect (input_type present on the wire) instead of sending
+// a request NVIDIA rejects ("input_type parameter is required for asymmetric
+// models").
+func TestNVIDIADialectInferredFromModelPrefix(t *testing.T) {
+	d := knowledgeTestDB(t)
+	stub := newStubEmbedder(t)
+	cfg := stub.config(stub.srv.URL)
+	cfg.Provider = "" // clobbered marker, NVIDIA model kept
+	applyConfig(t, d, cfg)
+	if _, err := d.Exec(`DELETE FROM knowledge_docs`); err != nil {
+		t.Fatal(err)
+	}
+	docID, err := d.AddKnowledgeDoc(&db.KnowledgeDoc{
+		Scope: "global", Category: "t", Title: "prefix inference", Content: "nvidia inference test body",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(d)
+	if err := svc.IndexDoc(context.Background(), docID); err != nil {
+		t.Fatalf("IndexDoc with empty provider + nvidia/ model: %v", err)
+	}
+	if n := atomic.LoadInt32(stub.byType[InputPassage]); n == 0 {
+		t.Fatal("the NVIDIA dialect must be inferred from the nvidia/ model prefix (input_type=passage missing on the wire)")
+	}
+}

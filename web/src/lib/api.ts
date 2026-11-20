@@ -1518,7 +1518,7 @@ export const api = {
     post<{ hits: KnowledgeHit[]; mode: string }>("/knowledge/search", { query, task_id: taskId, top_k }),
   knowledgeLogs: () => get<{ logs: KnowledgeLog[] }>("/knowledge/logs"),
   knowledgeConfig: () => get<KnowledgeConfig>("/knowledge/config"),
-  saveKnowledgeConfig: (c: { enabled: boolean; base_url: string; model: string; api_key?: string; dim?: number }) =>
+  saveKnowledgeConfig: (c: { enabled: boolean; base_url: string; model: string; api_key?: string; dim?: number; provider?: string }) =>
     put<{ ok: boolean }>("/knowledge/config", c),
   testKnowledgeEmbedder: () => post<{ ok: boolean; dim: number }>("/knowledge/config/test", {}),
   reindexKnowledge: () => post<{ ok: boolean; indexed: number }>("/knowledge/reindex", {}),

@@ -1794,6 +1794,8 @@ export interface KnowledgeConfig {
   model: string;
   has_key?: boolean;
   dim?: number;
+  // wire dialect: "" = OpenAI-compatible /embeddings, "nvidia" = NVIDIA build API
+  provider?: string;
   // status fields ride the config response
   vector_available?: boolean;
   semantic_ready?: boolean;

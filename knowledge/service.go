@@ -62,7 +62,15 @@ func (s *Service) embedConfig() (EmbedConfig, error) {
 	if err != nil {
 		return EmbedConfig{}, err
 	}
-	return EmbedConfig{Provider: cfg.Provider, BaseURL: cfg.BaseURL, Model: cfg.Model, APIKey: cfg.APIKey, Dim: cfg.Dim}, nil
+	provider := cfg.Provider
+	// Safety net: models published under the nvidia/ org (build.nvidia.com) all
+	// speak the NVIDIA dialect (input_type/modality/truncate). An older UI save
+	// that predates the provider field could leave the marker empty — infer it
+	// from the model prefix instead of sending a request NVIDIA will reject.
+	if provider == "" && strings.HasPrefix(strings.ToLower(cfg.Model), "nvidia/") {
+		provider = ProviderNVIDIA
+	}
+	return EmbedConfig{Provider: provider, BaseURL: cfg.BaseURL, Model: cfg.Model, APIKey: cfg.APIKey, Dim: cfg.Dim}, nil
 }
 
 // IndexDoc chunks + embeds a document and stores its chunks (embedding input

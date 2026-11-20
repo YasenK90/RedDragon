@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
@@ -51,6 +52,7 @@ export default function KnowledgePage() {
         model: config.model,
         api_key: apiKey, // blank = keep stored key
         dim: config.dim,
+        provider: config.provider,
       });
       toast.success("Embedder config saved");
       api.knowledgeConfig().then(setConfig).catch(() => {});
@@ -157,6 +159,18 @@ export default function KnowledgePage() {
           <div className="grid gap-1.5">
             <Label>Embedding endpoint (OpenAI-compatible)</Label>
             <Input value={config?.base_url ?? ""} onChange={(e) => setConfig(config ? { ...config, base_url: e.target.value } : config)} className="font-mono text-xs" />
+          </div>
+          <div className="grid gap-1.5">
+            <Label>Embedding API dialect</Label>
+            <Select value={config?.provider || "openai"} onValueChange={(v) => setConfig(config ? { ...config, provider: v === "openai" ? "" : v } : config)}>
+              <SelectTrigger className="w-56">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="openai">OpenAI-compatible (/embeddings)</SelectItem>
+                <SelectItem value="nvidia">NVIDIA (input_type / modality / truncate)</SelectItem>
+              </SelectContent>
+            </Select>
           </div>
           <div className="grid gap-1.5">
             <Label>Model</Label>
