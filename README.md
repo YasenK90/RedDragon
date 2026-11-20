@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="web/public/logo.svg" width="84" alt="RedDragon logo" />
+<img src="web/public/logo.png" width="84" alt="RedDragon logo" />
 
 # RedDragon
 
