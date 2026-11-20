@@ -1413,7 +1413,13 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		"counterevidence":      str("optional: what you tested that did not work (variants, paths, or bypasses that were blocked or came back negative). Fill it when your confidence is not high; omitting it never blocks reporting."),
 		"confidence_rationale": str("optional: why the conclusion holds (which observation rules out the benign explanation). Fill it when your confidence is not high; omitting it never blocks reporting."),
 		"reproduction": map[string]any{"type": "object", "description": "optional but strongly recommended for HTTP findings: the structured exploitation record captured while you tested, so the report's test-process section shows the REAL steps verbatim (it is rendered as-is; nothing is AI-reconstructed later). Copy each request/response VERBATIM from your actual session output — full raw HTTP messages, not curl-style or elided. provenance states where the steps came from (e.g. 'recorded during manual verification in this task').",
-			"properties": obj(map[string]any{
+			// NOTE: properties is a PLAIN map, not obj(): obj() returns a full
+			// {type, properties, required} wrapper, and nesting that wrapper under
+			// "properties" double-wraps the schema — the stray nested "type":
+			// "object" key then reads as a property named "type", which strict
+			// upstream validators (e.g. GLM behind Anthropic-compatible gateways)
+			// reject with a generic parameter error on EVERY request.
+			"properties": map[string]any{
 				"entry_point":   str("how the vuln is reached (URL / endpoint)"),
 				"prerequisites": map[string]any{"type": "array", "items": str(""), "description": "what must be true first (account, role, captcha, ...); include how to obtain it when known"},
 				"steps": map[string]any{"type": "array", "description": "ordered exploitation steps",
@@ -1424,7 +1430,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 						"proves":   str("what this step proves for the finding"),
 					}, "request")},
 				"provenance": str("where these steps came from"),
-			})},
+			}},
 	}, "vulnclass", "severity", "summary"), func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 		var a struct {
 			VulnClass, Name, Severity, Summary, Evidence string
