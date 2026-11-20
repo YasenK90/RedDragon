@@ -24,6 +24,7 @@ import (
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/egress"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/knowledge"
 	"github.com/Autumn-27/artex/llmpool"
 	"github.com/Autumn-27/artex/llmrec"
 	"github.com/Autumn-27/artex/report"
@@ -188,6 +189,21 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	// RBAC bootstrap (RedDragon Phase 2G): seed catalog + system roles; migrate the
 	// legacy settings password into the builtin admin when no users exist yet.
 	s.bootstrapRBAC()
+	// Embedding provider env sync (RedDragon NVIDIA integration): the environment
+	// is authoritative when EMBEDDING_PROVIDER / NVIDIA_API_KEY are set. Then
+	// rebuild the semantic index in the background if the embedding identity
+	// changed since the last full index (never on an unchanged configuration).
+	if err := knowledge.SyncEmbedderFromEnv(m.pg); err != nil {
+		log.Printf("[knowledge] embedder env sync: %v", err)
+	}
+	go func() {
+		n, err := knowledge.NewService(m.pg).ReindexIfNeeded(s.ctx)
+		if err != nil {
+			log.Printf("[knowledge] startup reindex failed: %v", err)
+		} else if n > 0 {
+			log.Printf("[knowledge] startup reindex rebuilt %d document(s)", n)
+		}
+	}()
 	for _, o := range opts {
 		o(s)
 	}

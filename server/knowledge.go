@@ -220,9 +220,11 @@ func (s *Server) getKnowledgeConfig(w http.ResponseWriter, r *http.Request) {
 		"base_url":         cfg.BaseURL,
 		"model":            cfg.Model,
 		"dim":              cfg.Dim,
+		"provider":         cfg.Provider,
 		"has_key":          cfg.HasKey,
 		"vector_available": s.m.pg.KnowledgeVectorAvailable(),
 		"semantic_ready":   s.kb().SemanticReady(),
+		"index_stale":      s.kb().IndexStale(),
 		"docs_global":      global,
 		"docs_task":        task,
 	})
@@ -231,17 +233,26 @@ func (s *Server) getKnowledgeConfig(w http.ResponseWriter, r *http.Request) {
 // PUT /api/knowledge/config {enabled, base_url, model, api_key, dim}
 func (s *Server) saveKnowledgeConfig(w http.ResponseWriter, r *http.Request) {
 	var b struct {
-		Enabled bool   `json:"enabled"`
-		BaseURL string `json:"base_url"`
-		Model   string `json:"model"`
-		APIKey  string `json:"api_key"`
-		Dim     int    `json:"dim"`
+		Enabled  bool   `json:"enabled"`
+		BaseURL  string `json:"base_url"`
+		Model    string `json:"model"`
+		APIKey   string `json:"api_key"`
+		Dim      int    `json:"dim"`
+		Provider string `json:"provider"`
 	}
 	if err := decode(r, &b); err != nil {
-		writeErr(w, 400, "请求格式错误")
+		writeErr(w, 400, "invalid request body")
 		return
 	}
-	if err := s.m.pg.SaveKnowledgeConfig(b.Enabled, b.BaseURL, b.Model, b.APIKey, b.Dim); err != nil {
+	provider := strings.ToLower(strings.TrimSpace(b.Provider))
+	if provider != "" && provider != knowledge.ProviderNVIDIA {
+		writeErr(w, 400, "unknown provider: "+provider)
+		return
+	}
+	if err := s.m.pg.SaveKnowledgeConfigFull(&db.KnowledgeConfig{
+		Enabled: b.Enabled, BaseURL: strings.TrimRight(strings.TrimSpace(b.BaseURL), "/"),
+		Model: strings.TrimSpace(b.Model), APIKey: b.APIKey, Dim: b.Dim, Provider: provider,
+	}); err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}

@@ -30,14 +30,37 @@ type KnowledgeDoc struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
-// KnowledgeConfig is the singleton OpenAI-compatible embedder config.
+// KnowledgeConfig is the singleton embedder config. Provider selects the wire
+// dialect ("" = OpenAI-compatible /embeddings, "nvidia" = NVIDIA build API with
+// input_type/modality/truncate). The indexed_* fields snapshot what the CURRENT
+// chunk set was built with, so a config change (provider/model/dim) makes the
+// index detectably stale without scanning chunks.
 type KnowledgeConfig struct {
-	Enabled bool   `json:"enabled"`
-	BaseURL string `json:"base_url"`
-	Model   string `json:"model"`
-	APIKey  string `json:"-"` // never serialized to the UI
-	HasKey  bool   `json:"has_key"`
-	Dim     int    `json:"dim"`
+	Enabled  bool   `json:"enabled"`
+	BaseURL  string `json:"base_url"`
+	Model    string `json:"model"`
+	APIKey   string `json:"-"` // never serialized to the UI
+	HasKey   bool   `json:"has_key"`
+	Dim      int    `json:"dim"`
+	Provider string `json:"provider"`
+	// index-state snapshot ("" / 0 = nothing indexed yet)
+	IndexedProvider string `json:"indexed_provider,omitempty"`
+	IndexedModel    string `json:"indexed_model,omitempty"`
+	IndexedDim      int    `json:"indexed_dim,omitempty"`
+}
+
+// ConfigStale reports whether the configured embedding identity differs from
+// what the current chunk set was built with: vectors from an incompatible
+// provider/model/dim combination are never compared, so a mismatch means the
+// index needs rebuilding before semantic search is useful again.
+func (c *KnowledgeConfig) ConfigStale() bool {
+	if c == nil {
+		return false
+	}
+	if c.IndexedModel == "" && c.IndexedProvider == "" && c.IndexedDim == 0 {
+		return false // nothing indexed yet
+	}
+	return c.IndexedProvider != c.Provider || c.IndexedModel != c.Model || c.IndexedDim != c.Dim
 }
 
 // KnowledgeHit is one retrieved chunk (or doc, in keyword mode).
@@ -76,8 +99,11 @@ func (d *DB) KnowledgeVectorAvailable() bool { return d.GetBool("knowledge.vecto
 
 func (d *DB) GetKnowledgeConfig() (*KnowledgeConfig, error) {
 	var c KnowledgeConfig
-	err := d.QueryRow(`SELECT enabled, base_url, model, COALESCE(api_key,''), dim FROM knowledge_config WHERE id=1`).
-		Scan(&c.Enabled, &c.BaseURL, &c.Model, &c.APIKey, &c.Dim)
+	err := d.QueryRow(`SELECT enabled, base_url, model, COALESCE(api_key,''), dim,
+		COALESCE(provider,''), COALESCE(indexed_provider,''), COALESCE(indexed_model,''), COALESCE(indexed_dim,0)
+		FROM knowledge_config WHERE id=1`).
+		Scan(&c.Enabled, &c.BaseURL, &c.Model, &c.APIKey, &c.Dim,
+			&c.Provider, &c.IndexedProvider, &c.IndexedModel, &c.IndexedDim)
 	if err == sql.ErrNoRows {
 		return &KnowledgeConfig{BaseURL: "https://open.bigmodel.cn/api/paas/v4", Model: "embedding-3", Dim: 1024}, nil
 	}
@@ -88,18 +114,41 @@ func (d *DB) GetKnowledgeConfig() (*KnowledgeConfig, error) {
 	return &c, nil
 }
 
-// SaveKnowledgeConfig upserts the embedder config. Empty apiKey keeps the existing key.
+// SaveKnowledgeConfig upserts the embedder config (provider unchanged). Empty
+// apiKey keeps the existing key. Changing provider/model/dim makes the index
+// stale (the config snapshot then differs; the caller decides when to rebuild).
 func (d *DB) SaveKnowledgeConfig(enabled bool, baseURL, model, apiKey string, dim int) error {
+	cfg := &KnowledgeConfig{Enabled: enabled, BaseURL: baseURL, Model: model, APIKey: apiKey, Dim: dim}
+	prev, err := d.GetKnowledgeConfig()
+	if err == nil && prev != nil {
+		cfg.Provider = prev.Provider
+	}
+	return d.SaveKnowledgeConfigFull(cfg)
+}
+
+// SaveKnowledgeConfigFull upserts the embedder config INCLUDING the provider
+// dialect. Empty apiKey keeps the existing key.
+func (d *DB) SaveKnowledgeConfigFull(cfg *KnowledgeConfig) error {
+	dim := cfg.Dim
 	if dim <= 0 {
 		dim = 1024
 	}
-	if strings.TrimSpace(apiKey) == "" {
-		_, err := d.Exec(`UPDATE knowledge_config SET enabled=$1, base_url=$2, model=$3, dim=$4, updated_at=now() WHERE id=1`,
-			enabled, baseURL, model, dim)
+	provider := strings.TrimSpace(cfg.Provider)
+	if strings.TrimSpace(cfg.APIKey) == "" {
+		_, err := d.Exec(`UPDATE knowledge_config SET enabled=$1, base_url=$2, model=$3, dim=$4, provider=$5, updated_at=now() WHERE id=1`,
+			cfg.Enabled, cfg.BaseURL, cfg.Model, dim, provider)
 		return err
 	}
-	_, err := d.Exec(`UPDATE knowledge_config SET enabled=$1, base_url=$2, model=$3, api_key=$4, dim=$5, updated_at=now() WHERE id=1`,
-		enabled, baseURL, model, apiKey, dim)
+	_, err := d.Exec(`UPDATE knowledge_config SET enabled=$1, base_url=$2, model=$3, api_key=$4, dim=$5, provider=$6, updated_at=now() WHERE id=1`,
+		cfg.Enabled, cfg.BaseURL, cfg.Model, cfg.APIKey, dim, provider)
+	return err
+}
+
+// UpdateKnowledgeIndexState records what the CURRENT chunk set was built with,
+// so staleness detection compares against the real index instead of guessing.
+func (d *DB) UpdateKnowledgeIndexState(provider, model string, dim int) error {
+	_, err := d.Exec(`UPDATE knowledge_config SET indexed_provider=$1, indexed_model=$2, indexed_dim=$3, updated_at=now() WHERE id=1`,
+		strings.TrimSpace(provider), strings.TrimSpace(model), dim)
 	return err
 }
 
@@ -272,7 +321,9 @@ func (d *DB) KnowledgeDocCount() (global int, task int, err error) {
 
 // ReplaceKnowledgeChunks re-indexes a doc: deletes its old chunks and inserts the
 // new ones with embeddings, marking the doc indexed. Requires the vector layer.
-func (d *DB) ReplaceKnowledgeChunks(docID int64, model string, dim int, chunks []KnowledgeChunkInsert) error {
+// provider+model are stored PER CHUNK so vectors from an incompatible embedding
+// identity are never compared at retrieval time.
+func (d *DB) ReplaceKnowledgeChunks(docID int64, provider, model string, dim int, chunks []KnowledgeChunkInsert) error {
 	tx, err := d.Begin()
 	if err != nil {
 		return err
@@ -282,9 +333,9 @@ func (d *DB) ReplaceKnowledgeChunks(docID int64, model string, dim int, chunks [
 		return err
 	}
 	for _, c := range chunks {
-		if _, err := tx.Exec(`INSERT INTO knowledge_chunks (doc_id, chunk_index, content, embedding, embed_model, embed_dim)
-			VALUES ($1,$2,$3,$4::vector,$5,$6)`,
-			docID, c.Index, c.Content, vecLiteral(c.Embedding), model, dim); err != nil {
+		if _, err := tx.Exec(`INSERT INTO knowledge_chunks (doc_id, chunk_index, content, embedding, embed_provider, embed_model, embed_dim)
+			VALUES ($1,$2,$3,$4::vector,$5,$6,$7)`,
+			docID, c.Index, c.Content, vecLiteral(c.Embedding), strings.TrimSpace(provider), model, dim); err != nil {
 			return err
 		}
 	}
@@ -313,24 +364,25 @@ func (d *DB) ClearKnowledgeChunks() error {
 	return tx.Commit()
 }
 
-// SearchKnowledgeVector runs cosine similarity over chunks embedded with the given
-// model (rows from other models/dims are skipped — the model-swap safety valve),
+// SearchKnowledgeVector runs cosine similarity over chunks embedded with the
+// given provider+model identity (rows from other providers/models/dims are
+// skipped — vectors from incompatible embedding models are never compared),
 // scoped to global + the given task. Returns hits sorted by similarity desc.
-func (d *DB) SearchKnowledgeVector(queryVec []float32, model string, taskID int64, topK int) ([]KnowledgeHit, error) {
+func (d *DB) SearchKnowledgeVector(queryVec []float32, provider, model string, taskID int64, topK int) ([]KnowledgeHit, error) {
 	if topK <= 0 {
 		topK = 5
 	}
 	scopeClause := "(dc.scope='global'"
-	args := []any{vecLiteral(queryVec), model}
+	args := []any{vecLiteral(queryVec), strings.TrimSpace(provider), model}
 	if taskID > 0 {
-		scopeClause += " OR (dc.scope='task' AND dc.task_id=$3)"
+		scopeClause += " OR (dc.scope='task' AND dc.task_id=$4)"
 		args = append(args, taskID)
 	}
 	scopeClause += ")"
 	q := `SELECT dc.id, dc.title, dc.category, dc.scope, kc.content,
 		1 - (kc.embedding <=> $1::vector) AS score
 		FROM knowledge_chunks kc JOIN knowledge_docs dc ON dc.id = kc.doc_id
-		WHERE kc.embed_model = $2 AND ` + scopeClause + `
+		WHERE kc.embed_provider = $2 AND kc.embed_model = $3 AND ` + scopeClause + `
 		ORDER BY kc.embedding <=> $1::vector
 		LIMIT ` + strconv.Itoa(topK)
 	rows, err := d.Query(q, args...)
@@ -457,17 +509,19 @@ func (d *DB) ensureKnowledgeVectorSchema() {
 	// scale an exact scan is plenty.
 	if _, err := d.Exec(`
 CREATE TABLE IF NOT EXISTS knowledge_chunks (
-    id          BIGSERIAL PRIMARY KEY,
-    doc_id      BIGINT NOT NULL REFERENCES knowledge_docs(id) ON DELETE CASCADE,
-    chunk_index INT NOT NULL DEFAULT 0,
-    content     TEXT NOT NULL DEFAULT '',
-    embedding   vector,
-    embed_model TEXT NOT NULL DEFAULT '',
-    embed_dim   INT NOT NULL DEFAULT 0,
-    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+    id             BIGSERIAL PRIMARY KEY,
+    doc_id         BIGINT NOT NULL REFERENCES knowledge_docs(id) ON DELETE CASCADE,
+    chunk_index    INT NOT NULL DEFAULT 0,
+    content        TEXT NOT NULL DEFAULT '',
+    embedding      vector,
+    embed_provider TEXT NOT NULL DEFAULT '',
+    embed_model    TEXT NOT NULL DEFAULT '',
+    embed_dim      INT NOT NULL DEFAULT 0,
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS idx_knowledge_chunks_doc ON knowledge_chunks(doc_id);
-CREATE INDEX IF NOT EXISTS idx_knowledge_chunks_model ON knowledge_chunks(embed_model);`); err != nil {
+CREATE INDEX IF NOT EXISTS idx_knowledge_chunks_model ON knowledge_chunks(embed_model);
+CREATE INDEX IF NOT EXISTS idx_knowledge_chunks_model_provider ON knowledge_chunks(embed_provider, embed_model);`); err != nil {
 		log.Printf("[knowledge] creating knowledge_chunks failed (%v) — semantic retrieval disabled", err)
 		_ = d.SetBool("knowledge.vector_available", false)
 		return
