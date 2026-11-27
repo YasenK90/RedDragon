@@ -74,7 +74,15 @@ func TestKnowledgeDocsAndKeywordSearch(t *testing.T) {
 		t.Fatalf("ListKnowledgeRetrievalLogs: %+v err=%v", logs, err)
 	}
 
-	// Embedder config singleton: defaults, save with key-keep semantics
+	// Embedder config singleton: defaults, save with key-keep semantics.
+	// The suffixed test DB persists across runs — reset the row so the
+	// key-keep assertions start from the INSERT defaults.
+	if _, err := d.Exec(`DELETE FROM knowledge_config`); err != nil {
+		t.Fatalf("reset knowledge_config: %v", err)
+	}
+	if _, err := d.Exec(`INSERT INTO knowledge_config (id) VALUES (1)`); err != nil {
+		t.Fatalf("reseed knowledge_config: %v", err)
+	}
 	cfg, err := d.GetKnowledgeConfig()
 	if err != nil || cfg.BaseURL == "" {
 		t.Fatalf("GetKnowledgeConfig: %+v err=%v", cfg, err)
