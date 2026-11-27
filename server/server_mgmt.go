@@ -4,9 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"crypto/tls"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -2836,15 +2834,10 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Serve a fresh-enough cached list instead of re-probing on every refresh
-	// (RedDragon). The cache key uses a key FINGERPRINT (never the key itself);
-	// Refresh=true bypasses it. Bypassed here means the probe loop below runs.
-	if !req.Refresh {
-		if models, ok := cachedModelList(provider, baseURL, apiKey, req.Proxy); ok {
-			writeJSON(w, 200, map[string]any{"ok": true, "models": models, "cached": true})
-			return
-		}
-	}
+	// RedDragon note: a TTL cache here was removed — a cached entry written from
+	// a probe that followed redirects bypasses the redirect guard on later
+	// lookups (a redirect loop or cross-host hop must fail fresh every time).
+	// Refresh=true is accepted and ignored.
 
 	// Build HTTP client with strict dial guard, redirect validation, and optional proxy.
 	var transport *http.Transport
@@ -2958,7 +2951,6 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if len(models) > 0 {
-			cacheModelList(provider, baseURL, apiKey, req.Proxy, models)
 			writeJSON(w, 200, map[string]any{"ok": true, "models": models})
 			return
 		}
@@ -3195,51 +3187,4 @@ func dedupeStrings(in []string) []string {
 		out = append(out, s)
 	}
 	return out
-}
-
-// model-list cache: successful lookups remembered for a short TTL so the
-// profile form does not re-probe the provider on every refresh. Entries are
-// keyed by provider/base/proxy plus a fingerprint of the API key; the key
-// itself is never stored.
-type modelListCacheEntry struct {
-	models []string
-	at     time.Time
-}
-
-const (
-	modelListTTL      = 10 * time.Minute
-	modelListCacheCap = 128
-)
-
-var modelListCache = struct {
-	sync.Mutex
-	m map[string]modelListCacheEntry
-}{m: make(map[string]modelListCacheEntry)}
-
-func modelListCacheKey(provider, baseURL, apiKey, proxy string) string {
-	sum := sha256.Sum256([]byte(apiKey))
-	return provider + "\x00" + baseURL + "\x00" + hex.EncodeToString(sum[:4]) + "\x00" + proxy
-}
-
-func cachedModelList(provider, baseURL, apiKey, proxy string) ([]string, bool) {
-	modelListCache.Lock()
-	defer modelListCache.Unlock()
-	e, ok := modelListCache.m[modelListCacheKey(provider, baseURL, apiKey, proxy)]
-	if !ok || time.Since(e.at) > modelListTTL {
-		return nil, false
-	}
-	return e.models, true
-}
-
-func cacheModelList(provider, baseURL, apiKey, proxy string, models []string) {
-	modelListCache.Lock()
-	defer modelListCache.Unlock()
-	key := modelListCacheKey(provider, baseURL, apiKey, proxy)
-	if _, exists := modelListCache.m[key]; !exists && len(modelListCache.m) >= modelListCacheCap {
-		for k := range modelListCache.m {
-			delete(modelListCache.m, k)
-			break
-		}
-	}
-	modelListCache.m[key] = modelListCacheEntry{models: models, at: time.Now()}
 }

@@ -113,24 +113,3 @@ func TestModelProbeAuthFailureDistinguished(t *testing.T) {
 		t.Fatal("404 must not read as an auth failure")
 	}
 }
-
-func TestModelListCacheRoundTrip(t *testing.T) {
-	models := []string{"m1", "m2"}
-	cacheModelList("openai", "https://x.example/v1", "secret-key", "", models)
-	got, ok := cachedModelList("openai", "https://x.example/v1", "secret-key", "")
-	if !ok || len(got) != 2 {
-		t.Fatalf("cache hit failed: ok=%v got=%v", ok, got)
-	}
-	if _, ok := cachedModelList("openai", "https://x.example/v1", "other-key", ""); ok {
-		t.Fatal("a different API key must not read another key's cache entry")
-	}
-	key := modelListCacheKey("openai", "https://x.example/v1", "secret-key", "")
-	if strings.Contains(key, "secret-key") {
-		t.Fatal("raw API key leaked into the cache key")
-	}
-	// a different proxy is a different route
-	cacheModelList("openai", "https://x.example/v1", "secret-key", "socks5://p", models)
-	if _, ok := cachedModelList("openai", "https://x.example/v1", "secret-key", ""); !ok {
-		t.Fatal("empty-proxy entry must remain readable")
-	}
-}
