@@ -305,7 +305,7 @@ func (s *Server) findingEnrichmentPatch(w http.ResponseWriter, r *http.Request) 
 		Severity string `json:"severity"`
 		Status   string `json:"status"`
 	}
-	if err := decode(r, &body); err != nil {
+	if err := decode(w, r, &body); err != nil {
 		writeErr(w, 400, "invalid request body")
 		return
 	}

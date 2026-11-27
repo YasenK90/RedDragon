@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/config"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	_ "github.com/jackc/pgx/v5/stdlib" // pgx database/sql driver ("pgx")
 )
@@ -101,8 +102,9 @@ func coordinateWithSchemaMigration(tx *sql.Tx) error {
 }
 
 // DSN resolves the PostgreSQL connection string and reports where it came from.
-// Precedence: env ARTEX_PG_DSN > config file (config.json). There is no
-// built-in default — it errors if neither source is configured.
+// Precedence: env ARTEX_PG_DSN > ARTEX_PG_HOST/USER/PASSWORD/DBNAME > config
+// file (config.json). There is no built-in default — it errors if no source
+// is configured.
 func DSN() (dsn, source string, err error) {
 	return config.PostgresDSN()
 }
@@ -156,11 +158,19 @@ func ensureDatabase(dsn string) error {
 	var exists bool
 	_ = admin.QueryRow(`SELECT true FROM pg_database WHERE datname=$1`, dbName).Scan(&exists)
 	if !exists {
-		if _, err := admin.Exec(`CREATE DATABASE "` + dbName + `"`); err != nil {
+		if _, err := admin.Exec(createDatabaseSQL(dbName)); err != nil {
 			return fmt.Errorf("create database %q: %w", dbName, err)
 		}
 	}
 	return nil
+}
+
+// createDatabaseSQL builds the CREATE DATABASE statement for a DSN-supplied
+// database name. pgx.Identifier quotes it and doubles any embedded quote, so
+// the name cannot close the identifier, and names PostgreSQL accepts but a
+// restrictive allowlist would reject (hyphens, dots, non-ASCII) keep working.
+func createDatabaseSQL(name string) string {
+	return "CREATE DATABASE " + pgx.Identifier{name}.Sanitize()
 }
 
 // Open connects, applies the schema (idempotent) and the embedded versioned
@@ -306,11 +316,12 @@ ON CONFLICT (agent_id, var_name) DO UPDATE
 	if _, err := d.Exec(`DELETE FROM agent_prompt_vars WHERE var_name IN ('EngagementTitle', 'CoverageGaps', 'Now')`); err != nil {
 		return fmt.Errorf("cleanup renamed vars: %w", err)
 	}
-	// Default-on interactive_shell for the runtime agents (planner/worker/mainagent/auto)
+	// Default-on interactive_shell for the execution agents (planner/worker)
 	// ONCE — respects a later user toggle-off (guarded by a settings flag). goals(one-shot
-	// decomposer) stays off. Runs after the column exists (schema applied before seed).
+	// decomposer) and pure orchestrators (mainagent/auto) stay off. Runs after the column
+	// exists (schema applied before seed).
 	if v, _, _ := d.GetSetting("interactive_shell_default_v1"); v != "true" {
-		if _, err := d.Exec(`UPDATE agents SET interactive_shell=true WHERE key IN ('planner','worker','mainagent','auto')`); err != nil {
+		if _, err := d.Exec(`UPDATE agents SET interactive_shell=true WHERE key IN ('planner','worker')`); err != nil {
 			return fmt.Errorf("seed interactive_shell defaults: %w", err)
 		}
 		_ = d.SetSetting("interactive_shell_default_v1", "true")
@@ -321,12 +332,20 @@ ON CONFLICT (agent_id, var_name) DO UPDATE
 	// the recording proxy + CA at runtime (server.Manager.syncBrowserMCPProxy).
 	// Insert only if absent so we never clobber user edits (args/env/enabled/
 	// visibility) on restart.
+	// Launched through the installed playwright-mcp binary, not `npx
+	// @playwright/mcp`: npx asks the npm registry on every start, even with the
+	// package installed globally, so the version that runs is the registry's.
+	// --browser chromium: the default is the "chrome" channel (Google Chrome),
+	// which the image does not have; it ships Playwright's Chromium.
 	if _, err := d.Exec(`
 INSERT INTO mcp_servers(name, transport, command, args, env, enabled)
-VALUES ('browser', 'stdio', 'npx', $1, '{}', false)
+VALUES ('browser', 'stdio', $1, $2, '{}', false)
 ON CONFLICT (name) DO NOTHING`,
-		`["@playwright/mcp","--headless"]`); err != nil {
+		browserMCPCommand, browserMCPSeedArgs); err != nil {
 		return fmt.Errorf("seed browser mcp: %w", err)
+	}
+	if err := d.migrateStockBrowserMCP(); err != nil {
+		return fmt.Errorf("migrate browser mcp: %w", err)
 	}
 	// NOTE: the placeholder ScopeSentry data-source MCP (empty URL + empty X-API-Key,
 	// disabled) is seeded directly in schema.sql §F so a raw `psql < schema.sql` init
@@ -336,6 +355,9 @@ ON CONFLICT (name) DO NOTHING`,
 	}
 	if err := d.seedDefaultInterceptRules(); err != nil {
 		return fmt.Errorf("seed intercept rules: %w", err)
+	}
+	if err := d.seedPersistenceApprovalRules(); err != nil {
+		return fmt.Errorf("seed persistence approval rules: %w", err)
 	}
 	if err := d.seedDefaultInterceptRulesV2(); err != nil {
 		return fmt.Errorf("seed intercept rules v2: %w", err)
@@ -389,7 +411,7 @@ ON CONFLICT DO NOTHING`, r.kind, r.pattern, r.note); err != nil {
 // declares `mcps: ScopeSentry`, which only takes effect once it's made visible and
 // that MCP is enabled/configured.
 var builtinSkillVisibility = map[string][]string{
-	"api-recon": {"auto", "pentest", "worker"},
+	"api-recon": {"pentest", "worker"},
 }
 
 // seedBuiltinSkillVisibility binds the shipped built-in skills to their default

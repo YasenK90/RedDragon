@@ -24,11 +24,6 @@ web/next-env.d.ts
 *.swp
 *.swo
 
-# docs
-# docs are ignored upstream, except the RedDragon integration deliverables:
-/docs/*
-!docs/redragon
-
 # os
 .DS_Store
 Thumbs.db
@@ -71,3 +66,7 @@ posture-runs/
 
 # benchmark runner output (one dir per run)
 benchmark-results/
+
+# docs are ignored upstream, except the RedDragon integration deliverables:
+/docs/*
+!docs/redragon

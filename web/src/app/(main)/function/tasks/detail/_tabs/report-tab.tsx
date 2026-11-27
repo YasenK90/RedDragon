@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import type { ReportJob, ReportTemplate } from "@/lib/types";
 import { copyText } from "@/lib/utils";
@@ -181,10 +182,10 @@ export function ReportTab({ taskId }: { taskId: string }) {
     const ok = await copyText(report);
     if (ok) {
       setCopied(true);
-      toast.success("Markdown copied");
+      toast.success(t("Markdown copied"));
       setTimeout(() => setCopied(false), 1500);
     } else {
-      toast.error("Copy failed; please select the text and copy it manually");
+      toast.error(t("Copy failed; please select the text and copy it manually"));
     }
   }
 
@@ -193,7 +194,7 @@ export function ReportTab({ taskId }: { taskId: string }) {
     content = (
       <div className="flex flex-col items-center justify-center gap-2 rounded-md border border-dashed py-16 text-muted-foreground text-sm">
         <FileTextIcon className="size-8 opacity-40" />
-        Loading…
+        {t("Loading…")}
       </div>
     );
   } else if (report) {
@@ -206,7 +207,7 @@ export function ReportTab({ taskId }: { taskId: string }) {
     content = (
       <div className="flex flex-col items-center justify-center gap-2 rounded-md border border-dashed py-16 text-muted-foreground text-sm">
         <FileTextIcon className="size-8 opacity-40" />
-        No report yet
+        {t("No report yet")}
       </div>
     );
   }
@@ -217,12 +218,12 @@ export function ReportTab({ taskId }: { taskId: string }) {
       <Card>
         <CardHeader className="flex-row items-center justify-between">
           <CardTitle className="flex items-center gap-2 text-sm">
-            <FileTextIcon className="size-4" /> Penetration test report (Markdown)
+            <FileTextIcon className="size-4" /> {t("Penetration test report (Markdown)")}
           </CardTitle>
           <div className="flex gap-2">
             {report && (
               <Button size="sm" variant="outline" onClick={copy}>
-                {copied ? <CheckIcon /> : <CopyIcon />} Copy
+                {copied ? <CheckIcon /> : <CopyIcon />} {t("Copy")}
               </Button>
             )}
           </div>

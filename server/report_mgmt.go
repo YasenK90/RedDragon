@@ -41,7 +41,7 @@ func (s *Server) putReportSettings(w http.ResponseWriter, r *http.Request) {
 		} `json:"personnel"`
 		CVSSVersion string `json:"cvss_version"`
 	}
-	if err := decode(r, &body); err != nil {
+	if err := decode(w, r, &body); err != nil {
 		writeErr(w, 400, "invalid request body")
 		return
 	}
@@ -142,7 +142,7 @@ func (s *Server) listReportTemplates(w http.ResponseWriter, r *http.Request) {
 // POST /api/report-templates
 func (s *Server) createReportTemplate(w http.ResponseWriter, r *http.Request) {
 	var body reportTemplateBody
-	if err := decode(r, &body); err != nil {
+	if err := decode(w, r, &body); err != nil {
 		writeErr(w, 400, "invalid request body")
 		return
 	}
@@ -163,7 +163,7 @@ func (s *Server) createReportTemplate(w http.ResponseWriter, r *http.Request) {
 func (s *Server) updateReportTemplate(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	var body reportTemplateBody
-	if err := decode(r, &body); err != nil {
+	if err := decode(w, r, &body); err != nil {
 		writeErr(w, 400, "invalid request body")
 		return
 	}

@@ -1,20 +1,15 @@
 package server
 
+// Model-discovery regression tests (RedDragon): the candidate-URL matrix for
+// the OpenAI-format branches, the unrouted/auth/transport outcome
+// classification, and cache isolation. The full probe loop lives inline in
+// pgListModels behind the SSRF guard (upstream v0.7.0); the end-to-end path is
+// covered by the live deployed E2E in the knowledge package.
+
 import (
-	"context"
-	"encoding/json"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 )
-
-// The model-discovery regression tests: the OpenAI-format branches must probe
-// every plausible /models URL (bare hosts must try /v1/models, custom paths must
-// be respected, a gateway without any model-list route must degrade to
-// "unavailable" instead of a hard error), and the auth failure must read as an
-// auth problem, not a raw gateway body.
 
 func TestOpenAIModelCandidates(t *testing.T) {
 	cases := []struct {
@@ -83,164 +78,43 @@ func TestOpenAIModelCandidates(t *testing.T) {
 	}
 }
 
-// startModelsStub is a minimal OpenAI-style /models endpoint with configurable
-// behavior per path.
-func startModelsStub(t *testing.T, handler func(w http.ResponseWriter, r *http.Request)) *httptest.Server {
-	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(handler))
-	t.Cleanup(srv.Close)
-	return srv
-}
-
-func writeModelsJSON(t *testing.T, w http.ResponseWriter, ids ...string) {
-	t.Helper()
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{"data": ids2data(ids)})
-}
-
-func ids2data(ids []string) []map[string]any {
-	out := make([]map[string]any, 0, len(ids))
-	for _, id := range ids {
-		out = append(out, map[string]any{"id": id})
+func TestAllModelProbesUnrouted(t *testing.T) {
+	all404 := []modelProbe{{URL: "a", Status: 404}, {URL: "b", Status: 404}}
+	if !allModelProbesUnrouted(all404) {
+		t.Fatal("all-404 probes must classify as unrouted")
 	}
-	return out
-}
-
-func TestProbeModelCandidatesBareHostPrefersV1(t *testing.T) {
-	// Gateway routes only /v1/*: the first candidate (/v1/models) must hit and
-	// win immediately.
-	srv := startModelsStub(t, func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/models":
-			w.WriteHeader(http.StatusNotFound)
-			_, _ = w.Write([]byte(`{"error":"No route for GET /models"}`))
-		case "/v1/models":
-			writeModelsJSON(t, w, "model-a", "model-b")
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	})
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	candidates := openAIModelCandidates(srv.URL)
-	models, probes, emptyOK := probeModelCandidates(ctx, srv.Client(), toModelCandidates(candidates))
-	if emptyOK || len(models) != 2 || models[0] != "model-a" {
-		t.Fatalf("models = %v, want [model-a model-b]; probes = %+v", models, probes)
+	mixed := []modelProbe{{URL: "a", Status: 404}, {URL: "b", Status: 200}}
+	if allModelProbesUnrouted(mixed) {
+		t.Fatal("a successful probe must not classify as unrouted")
 	}
-	if len(probes) != 1 || probes[0].Status != http.StatusOK || probes[0].URL != srv.URL+"/v1/models" {
-		t.Fatalf("the /v1/models candidate must hit first and succeed, got %+v", probes)
-	}
-}
-
-func TestProbeModelCandidatesBareHostFallsBackToLiteral(t *testing.T) {
-	// Gateway that serves the model list at the bare host (no /v1): the /v1
-	// candidate 404s, the literal candidate wins — both are recorded.
-	srv := startModelsStub(t, func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/v1/models":
-			w.WriteHeader(http.StatusNotFound)
-			_, _ = w.Write([]byte(`{"error":"No route for GET /v1/models"}`))
-		case "/models":
-			writeModelsJSON(t, w, "root-model")
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	})
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	candidates := openAIModelCandidates(srv.URL)
-	models, probes, emptyOK := probeModelCandidates(ctx, srv.Client(), toModelCandidates(candidates))
-	if emptyOK || len(models) != 1 || models[0] != "root-model" {
-		t.Fatalf("models = %v; want the literal /models candidate to win", models)
-	}
-	if len(probes) != 2 || probes[0].Status != http.StatusNotFound || probes[1].Status != http.StatusOK {
-		t.Fatalf("probes should record 404 on /v1/models then 200 on /models, got %+v", probes)
-	}
-}
-
-func TestProbeModelCandidatesUnroutedDegradesGracefully(t *testing.T) {
-	// Chat-only gateway: every candidate 404s → unavailable outcome (not a hard error).
-	srv := startModelsStub(t, func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusNotFound)
-		_, _ = w.Write([]byte(`{"error":"No route for ` + r.Method + " " + r.URL.Path + `"}`))
-	})
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	candidates := openAIModelCandidates(srv.URL)
-	models, probes, emptyOK := probeModelCandidates(ctx, srv.Client(), toModelCandidates(candidates))
-	if len(models) != 0 || emptyOK {
-		t.Fatalf("models = %v, emptyOK = %v; want none", models, emptyOK)
-	}
-	if !allModelProbesUnrouted(probes) {
-		t.Fatalf("all-404 probes must classify as unrouted: %+v", probes)
-	}
-	if len(probes) != 2 { // bare host → /v1/models then /models
-		t.Fatalf("want 2 probes for a bare host, got %+v", probes)
-	}
-}
-
-func TestProbeModelCandidatesAuthFailureDistinguished(t *testing.T) {
-	srv := startModelsStub(t, func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusUnauthorized)
-		_, _ = w.Write([]byte(`{"error":"invalid api key"}`))
-	})
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	candidates := openAIModelCandidates(srv.URL + "/v1")
-	_, probes, _ := probeModelCandidates(ctx, srv.Client(), toModelCandidates(candidates))
-	if allModelProbesUnrouted(probes) {
+	auth := []modelProbe{{URL: "a", Status: 401}}
+	if allModelProbesUnrouted(auth) {
 		t.Fatal("401 must not classify as unrouted")
+	}
+	transport := []modelProbe{{URL: "a", Status: 0, Detail: "request failed: refused"}}
+	if allModelProbesUnrouted(transport) {
+		t.Fatal("transport errors must not classify as unrouted")
+	}
+	if allModelProbesUnrouted(nil) {
+		t.Fatal("no probes must not classify as unrouted")
+	}
+}
+
+func TestModelProbeAuthFailureDistinguished(t *testing.T) {
+	probes := []modelProbe{
+		{URL: "https://x/v1/models", Status: 401, Detail: "API returned 401 Unauthorized"},
 	}
 	msg, ok := modelProbeAuthFailure(probes)
 	if !ok || !strings.Contains(msg, "authentication failed") {
 		t.Fatalf("modelProbeAuthFailure = %q, %v; want an auth message", msg, ok)
 	}
-}
-
-func TestProbeModelCandidatesTransportErrorNotUnrouted(t *testing.T) {
-	// Port 1 on localhost: connection refused — a network failure, never "unrouted".
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	candidates := openAIModelCandidates("http://127.0.0.1:1")
-	client := &http.Client{Timeout: 2 * time.Second}
-	_, probes, _ := probeModelCandidates(ctx, client, toModelCandidates(candidates))
-	if allModelProbesUnrouted(probes) {
-		t.Fatalf("transport errors must not classify as unrouted: %+v", probes)
-	}
-	for _, p := range probes {
-		if p.Status != 0 || p.Detail == "" {
-			t.Fatalf("transport failure must record status 0 with a detail, got %+v", p)
-		}
-	}
-}
-
-func TestProbeModelCandidatesEmptyListKeepsTrying(t *testing.T) {
-	// First candidate answers 200 with no ids; second returns real ones.
-	srv := startModelsStub(t, func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, "/v1/models") {
-			writeModelsJSON(t, w, "real-model")
-			return
-		}
-		writeModelsJSON(t, w) // 200, empty data
-	})
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	// Custom path order: path/models first (empty), host/v1/models second (real).
-	candidates := []modelCandidate{
-		{url: srv.URL + "/models", hdr: http.Header{}},
-		{url: srv.URL + "/v1/models", hdr: http.Header{}},
-	}
-	models, probes, emptyOK := probeModelCandidates(ctx, srv.Client(), candidates)
-	if len(models) != 1 || models[0] != "real-model" || emptyOK {
-		t.Fatalf("models = %v emptyOK = %v; want the second candidate to win", models, emptyOK)
-	}
-	if len(probes) != 2 {
-		t.Fatalf("want both candidates probed, got %+v", probes)
+	probes404 := []modelProbe{{URL: "https://x/v1/models", Status: 404}}
+	if _, ok := modelProbeAuthFailure(probes404); ok {
+		t.Fatal("404 must not read as an auth failure")
 	}
 }
 
 func TestModelListCacheRoundTrip(t *testing.T) {
-	key := func(apiKey string) string { return modelListCacheKey("openai", "https://x.example/v1", apiKey, "") }
 	models := []string{"m1", "m2"}
 	cacheModelList("openai", "https://x.example/v1", "secret-key", "", models)
 	got, ok := cachedModelList("openai", "https://x.example/v1", "secret-key", "")
@@ -250,20 +124,13 @@ func TestModelListCacheRoundTrip(t *testing.T) {
 	if _, ok := cachedModelList("openai", "https://x.example/v1", "other-key", ""); ok {
 		t.Fatal("a different API key must not read another key's cache entry")
 	}
-	if key("secret-key") == key("other-key") {
-		t.Fatal("cache key must depend on the API key fingerprint")
-	}
-	// The cache key must be a fingerprint: the raw API key never appears in it.
-	if strings.Contains(key("secret-key"), "secret-key") {
+	key := modelListCacheKey("openai", "https://x.example/v1", "secret-key", "")
+	if strings.Contains(key, "secret-key") {
 		t.Fatal("raw API key leaked into the cache key")
 	}
-}
-
-// toModelCandidates wraps plain URLs into candidates with empty headers.
-func toModelCandidates(urls []string) []modelCandidate {
-	out := make([]modelCandidate, 0, len(urls))
-	for _, u := range urls {
-		out = append(out, modelCandidate{url: u, hdr: http.Header{}})
+	// a different proxy is a different route
+	cacheModelList("openai", "https://x.example/v1", "secret-key", "socks5://p", models)
+	if _, ok := cachedModelList("openai", "https://x.example/v1", "secret-key", ""); !ok {
+		t.Fatal("empty-proxy entry must remain readable")
 	}
-	return out
 }

@@ -215,7 +215,7 @@ func (s *Server) updateFindingEvidence(w http.ResponseWriter, r *http.Request) {
 		StepIndex int    `json:"step_index"`
 		SortOrder int    `json:"sort_order"`
 	}
-	if err := decode(r, &req); err != nil {
+	if err := decode(w, r, &req); err != nil {
 		writeErr(w, 400, "invalid request body")
 		return
 	}

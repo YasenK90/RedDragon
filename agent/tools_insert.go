@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/url"
 	"strconv"
@@ -121,6 +122,17 @@ type assetInputItem struct {
 	Params []map[string]any `json:"params"`
 }
 
+// insertAssetsRuleLoadFailure refuses the whole insert_assets call when
+// intercept rules cannot be loaded. The underlying error stays in the process
+// log so the model never sees a driver string.
+func insertAssetsRuleLoadFailure(err error) (actool.Result, bool) {
+	if err == nil {
+		return actool.Result{}, false
+	}
+	slog.Warn("[insert_assets] intercept rules unavailable", "err", err)
+	return actool.Errorf("asset intercept rules are unavailable; insertion refused"), true
+}
+
 // insertAssets is the unified insert_assets agent tool.
 func (t *ToolSet) insertAssets() actool.CoreTool {
 	return writeTool(
@@ -233,16 +245,20 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 			var results []result
 			var errs []errEntry
 
-			// Asset gate rules are loaded once; on read failure the check is skipped
-			// (insertion not blocked).
 			// Interception rules = global ∪ task-level block; allow rules = task-level allow.
-			blockRules, _ := t.as.ListAssetInterceptRules()
+			// Fail closed: a rule-load error must not evaluate as an empty set (allow all).
+			blockRules, err := t.as.ListAssetInterceptRules()
+			if out, refused := insertAssetsRuleLoadFailure(err); refused {
+				return out, nil
+			}
 			var allowRules []db.AssetInterceptRule
 			if t.taskID > 0 {
-				if tb, ta, err := t.as.TaskInterceptRulesSplit(t.taskID); err == nil {
-					blockRules = append(blockRules, tb...)
-					allowRules = ta
+				tb, ta, err := t.as.TaskInterceptRulesSplit(t.taskID)
+				if out, refused := insertAssetsRuleLoadFailure(err); refused {
+					return out, nil
 				}
+				blockRules = append(blockRules, tb...)
+				allowRules = ta
 			}
 
 			for i, item := range a.Assets {
@@ -492,7 +508,10 @@ func (t *ToolSet) addTaskScope() actool.CoreTool {
 					errs[strconv.Itoa(i)] = err.Error()
 					continue
 				}
-				added = append(added, map[string]any{"kind": ts.Kind, "domain": ts.Domain, "net": ts.Net, "value": ts.Value, "company_id": ts.CompanyID})
+				added = append(added, map[string]any{
+					"kind": ts.Kind, "domain": ts.Domain, "net": ts.Net, "value": ts.Value,
+					"company_id": ts.CompanyID, "source": ts.Source, "reason": ts.Reason, "expanded": ts.Expanded,
+				})
 			}
 			out := map[string]any{"added": added}
 			if len(errs) > 0 {
@@ -514,7 +533,7 @@ func (t *ToolSet) listUntestedAssets() actool.CoreTool {
 		obj(map[string]any{
 			"type":      str("asset type filter (optional): root_domain/subdomain/service/app/endpoint/ip"),
 			"page":      intp("page number, starting at 1 (default 1)"),
-			"page_size": intp("entries per page (default 10)"),
+			"page_size": intp("entries per page (default 10, max 100)"),
 		}),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
 			if t.as == nil {
@@ -529,12 +548,8 @@ func (t *ToolSet) listUntestedAssets() actool.CoreTool {
 				PageSize int    `json:"page_size"`
 			}
 			_ = json.Unmarshal(in, &a)
-			if a.Page <= 0 {
-				a.Page = 1
-			}
-			if a.PageSize <= 0 {
-				a.PageSize = 10
-			}
+			a.Page = clampToolPage(a.Page)
+			a.PageSize = clampToolLimit(a.PageSize, 10)
 			offset := (a.Page - 1) * a.PageSize
 			assets, total, err := t.as.ListUntestedAssetsWithSources(t.taskID, strings.TrimSpace(a.Type), a.PageSize, offset)
 			if err != nil {
@@ -561,7 +576,7 @@ func (t *ToolSet) listAssets() actool.CoreTool {
 			"type":   str("asset type filter: root_domain|ip|subdomain|app|service|endpoint (a separate field, stackable with dsl; type alone is not enough for a query — dsl is still required)"),
 			"id":     intp("fetch directly by a single asset id (optional, mutually exclusive with dsl/type)"),
 			"ids":    map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "fetch directly by multiple asset ids (optional, mutually exclusive with dsl/type)"},
-			"limit":  intp("return cap, default 10 (optional)"),
+			"limit":  intp("return cap, default 10, max 100 (optional)"),
 			"offset": intp("pagination offset, default 0 (optional)"),
 		}),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
@@ -577,9 +592,8 @@ func (t *ToolSet) listAssets() actool.CoreTool {
 				Offset int     `json:"offset"`
 			}
 			_ = json.Unmarshal(in, &a)
-			if a.Limit <= 0 {
-				a.Limit = 10
-			}
+			a.Limit = clampToolLimit(a.Limit, 10)
+			a.Offset = clampToolOffset(a.Offset)
 
 			var assets []*db.Asset
 			var err error
@@ -692,6 +706,9 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		// node_detail: once a worker has an intent_id/node id, it can look up that node's
 		// full detail (pairs with the review above).
 		t.nodeDetail(),
+		// knowledge_lookup: cite a stable ATT&CK/WSTG/CWE id when reporting a
+		// finding or a fact, or look up a test while executing an intent.
+		t.knowledgeLookup(),
 		// The following tools are still [not given] to workers, reserved for
 		// planner/main (reading context, cross-work retrospection are planning duties; a
 		// worker only executes and writes back its single intent):

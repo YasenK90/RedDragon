@@ -62,7 +62,7 @@ type knowledgeDocBody struct {
 // POST /api/knowledge
 func (s *Server) createKnowledge(w http.ResponseWriter, r *http.Request) {
 	var b knowledgeDocBody
-	if err := decode(r, &b); err != nil {
+	if err := decode(w, r, &b); err != nil {
 		writeErr(w, 400, "请求格式错误")
 		return
 	}
@@ -88,7 +88,7 @@ func (s *Server) createKnowledge(w http.ResponseWriter, r *http.Request) {
 func (s *Server) updateKnowledge(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	var b knowledgeDocBody
-	if err := decode(r, &b); err != nil {
+	if err := decode(w, r, &b); err != nil {
 		writeErr(w, 400, "请求格式错误")
 		return
 	}
@@ -185,7 +185,7 @@ func (s *Server) searchKnowledge(w http.ResponseWriter, r *http.Request) {
 		TaskID int64  `json:"task_id"`
 		TopK   int    `json:"top_k"`
 	}
-	if err := decode(r, &b); err != nil {
+	if err := decode(w, r, &b); err != nil {
 		writeErr(w, 400, "请求格式错误")
 		return
 	}
@@ -240,7 +240,7 @@ func (s *Server) saveKnowledgeConfig(w http.ResponseWriter, r *http.Request) {
 		Dim      int    `json:"dim"`
 		Provider string `json:"provider"`
 	}
-	if err := decode(r, &b); err != nil {
+	if err := decode(w, r, &b); err != nil {
 		writeErr(w, 400, "invalid request body")
 		return
 	}

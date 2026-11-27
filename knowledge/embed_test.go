@@ -10,6 +10,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -112,7 +113,7 @@ func TestEmbedTextsValidatesDimensionMismatch(t *testing.T) {
 	srv := okEmbedder(t, [][]float32{{1, 0, 0}}, nil) // 3-dim, config expects 4
 	defer srv.Close()
 	_, err := EmbedTexts(context.Background(), nvidiaCfg(srv.URL), []string{"x"}, InputQuery)
-	if err == nil || !containsAll(err.Error(), "dimension") {
+	if err == nil || !testContainsAll(err.Error(), "dimension") {
 		t.Fatalf("dimension mismatch must be rejected, got %v", err)
 	}
 }
@@ -134,15 +135,15 @@ func TestEmbedTextsRejectsOutOfRangeVector(t *testing.T) {
 func TestValidateEmbeddingsRejectsNonFinite(t *testing.T) {
 	// Direct coverage of the validator (defense in depth for non-JSON paths).
 	err := validateEmbeddings([][]float32{{1, 0, float32(math.Inf(1)), 0}}, 4)
-	if err == nil || !containsAll(err.Error(), "non-finite") {
+	if err == nil || !testContainsAll(err.Error(), "non-finite") {
 		t.Fatalf("non-finite values must be rejected, got %v", err)
 	}
 	err = validateEmbeddings([][]float32{{float32(math.NaN()), 0}}, 2)
-	if err == nil || !containsAll(err.Error(), "non-finite") {
+	if err == nil || !testContainsAll(err.Error(), "non-finite") {
 		t.Fatalf("NaN must be rejected, got %v", err)
 	}
 	err = validateEmbeddings([][]float32{{1, 0}}, 4)
-	if err == nil || !containsAll(err.Error(), "dimension") {
+	if err == nil || !testContainsAll(err.Error(), "dimension") {
 		t.Fatalf("dimension mismatch must be rejected, got %v", err)
 	}
 }
@@ -157,7 +158,7 @@ func TestEmbedTextsAuthFailsFastWithoutRetry(t *testing.T) {
 	defer srv.Close()
 	start := time.Now()
 	_, err := EmbedTexts(context.Background(), nvidiaCfg(srv.URL), []string{"x"}, InputQuery)
-	if err == nil || !containsAll(err.Error(), "authentication") {
+	if err == nil || !testContainsAll(err.Error(), "authentication") {
 		t.Fatalf("401 must read as an auth failure, got %v", err)
 	}
 	if n := atomic.LoadInt32(&calls); n != 1 {
@@ -233,7 +234,7 @@ func TestEmbedTextsCountMismatchRejected(t *testing.T) {
 	srv := okEmbedder(t, [][]float32{{1, 0, 0, 0}, {0, 1, 0, 0}}, nil) // 2 vectors for 1 input
 	defer srv.Close()
 	_, err := EmbedTexts(context.Background(), nvidiaCfg(srv.URL), []string{"x"}, InputQuery)
-	if err == nil || !containsAll(err.Error(), "count mismatch") {
+	if err == nil || !testContainsAll(err.Error(), "count mismatch") {
 		t.Fatalf("count mismatch must be rejected, got %v", err)
 	}
 }
@@ -271,24 +272,11 @@ func TestRetryDelayParsing(t *testing.T) {
 	}
 }
 
-func containsAll(s string, subs ...string) bool {
+func testContainsAll(s string, subs ...string) bool {
 	for _, sub := range subs {
-		if !stringContains(s, sub) {
+		if !strings.Contains(s, sub) {
 			return false
 		}
 	}
 	return true
-}
-
-func stringContains(s, sub string) bool {
-	return len(sub) == 0 || (len(s) >= len(sub) && indexOf(s, sub) >= 0)
-}
-
-func indexOf(s, sub string) int {
-	for i := 0; i+len(sub) <= len(s); i++ {
-		if s[i:i+len(sub)] == sub {
-			return i
-		}
-	}
-	return -1
 }

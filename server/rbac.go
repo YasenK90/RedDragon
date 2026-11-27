@@ -119,7 +119,7 @@ func (s *Server) rbacUserCreate(w http.ResponseWriter, r *http.Request) {
 		Enabled     *bool    `json:"enabled"`
 		Roles       []string `json:"roles"`
 	}
-	if err := decode(r, &body); err != nil {
+	if err := decode(w, r, &body); err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
@@ -158,7 +158,7 @@ func (s *Server) rbacUserUpdate(w http.ResponseWriter, r *http.Request) {
 		Enabled     *bool    `json:"enabled"`
 		Roles       []string `json:"roles"`
 	}
-	if err := decode(r, &body); err != nil {
+	if err := decode(w, r, &body); err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
@@ -181,7 +181,7 @@ func (s *Server) rbacUserPassword(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Password string `json:"password"`
 	}
-	if err := decode(r, &body); err != nil {
+	if err := decode(w, r, &body); err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
@@ -232,7 +232,7 @@ func (s *Server) rbacRoleSave(w http.ResponseWriter, r *http.Request) {
 		Scope       string   `json:"scope"`
 		Permissions []string `json:"permissions"`
 	}
-	if err := decode(r, &body); err != nil {
+	if err := decode(w, r, &body); err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}

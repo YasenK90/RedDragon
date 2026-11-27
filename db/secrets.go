@@ -5,14 +5,16 @@ import (
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -77,19 +79,31 @@ func (c secretColumn) valueExpr() string {
 var (
 	colLLMKey      = secretColumn{"llm_profiles", "api_key", false, ""}
 	colLLMProxy    = secretColumn{"llm_profiles", "proxy", false, ""} // may carry user:pass
+	colLLMHeaders  = secretColumn{"llm_profiles", "custom_headers", false, ""}
 	colMCPEnv      = secretColumn{"mcp_servers", "env", true, ""}
 	colCredPass    = secretColumn{"task_credentials", "password", false, ""}
 	colNotifConfig = secretColumn{"notification_channels", "config", true, ""}
-	colToolExec    = secretColumn{"tools", "exec", true, ""} // system=false rows: headers, proxy, body, code, command
+	// Inbound chat bridges: the config carries the bot token.
+	colChatBridgeConfig = secretColumn{"chat_bridges", "config", true, ""}
+	colToolExec         = secretColumn{"tools", "exec", true, ""} // system=false rows: headers, proxy, body, code, command
 	// Evidence head blocks carry the captured Cookie and Authorization headers.
 	colEvReqHead  = secretColumn{"traffic_evidence_snapshots", "req_head", false, ""}
 	colEvRespHead = secretColumn{"traffic_evidence_snapshots", "resp_head", false, ""}
-	secretColumns = append([]secretColumn{colLLMKey, colLLMProxy, colMCPEnv, colCredPass, colNotifConfig, colToolExec, colEvReqHead, colEvRespHead}, secretSettingColumns()...)
+
+	// Capture-proxy rewrite rules: an action may carry a token, a matcher a header value.
+	colRewriteMatchers = secretColumn{"traffic_rewrite_rules", "matchers", true, ""}
+	colRewriteActions  = secretColumn{"traffic_rewrite_rules", "actions", true, ""}
+	// Capture-proxy tampering hooks and their version history: source may carry hardcoded secrets.
+	colHookMatchers    = secretColumn{"traffic_tamper_hooks", "matchers", true, ""}
+	colHookSource      = secretColumn{"traffic_tamper_hooks", "source", false, ""}
+	colHookVerMatchers = secretColumn{"traffic_tamper_hook_versions", "matchers", true, ""}
+	colHookVerSource   = secretColumn{"traffic_tamper_hook_versions", "source", false, ""}
+	secretColumns      = append([]secretColumn{colLLMKey, colLLMProxy, colLLMHeaders, colMCPEnv, colCredPass, colNotifConfig, colChatBridgeConfig, colToolExec, colEvReqHead, colEvRespHead, colRewriteMatchers, colRewriteActions, colHookMatchers, colHookSource, colHookVerMatchers, colHookVerSource}, secretSettingColumns()...)
 )
 
 // secretSettingKeys are the settings stored encrypted, AAD "settings.<key>".
 // Every other setting stays in clear.
-var secretSettingKeys = []string{"brave_search_api_key", "tavily_search_api_key", "web_search_proxy", "global_proxy"}
+var secretSettingKeys = []string{"brave_search_api_key", "tavily_search_api_key", "keenable_search_api_key", "web_search_proxy", "global_proxy"}
 
 func secretSettingColumns() []secretColumn {
 	out := make([]secretColumn, 0, len(secretSettingKeys))
@@ -113,6 +127,29 @@ func secretSetting(key string) (secretColumn, bool) {
 type secretBox struct{ aead cipher.AEAD }
 
 var activeSecretBox atomic.Pointer[secretBox]
+
+// trafficTraceDomain separates the rewrite-trace fingerprint key from the
+// secret key it is derived from.
+const trafficTraceDomain = "artex-traffic-trace"
+
+var trafficTraceKey atomic.Pointer[[]byte]
+
+// TrafficTraceKey returns the instance sub-key that fingerprints the sensitive
+// values of the capture proxy's rewrite trace: HMAC-SHA256 of the domain under
+// the secret key. Nil until InitSecrets ran. It lives in memory only: it is
+// never written to the database, the trace or an archive.
+func TrafficTraceKey() []byte {
+	if k := trafficTraceKey.Load(); k != nil {
+		return *k
+	}
+	return nil
+}
+
+func deriveSubKey(key []byte, domain string) []byte {
+	m := hmac.New(sha256.New, key)
+	m.Write([]byte(domain))
+	return m.Sum(nil)
+}
 
 func newSecretBox(key []byte) (*secretBox, error) { // key: 32 bytes, see parseSecretKey
 	block, err := aes.NewCipher(key)
@@ -271,8 +308,10 @@ func (d *DB) InitSecrets(keyDir string) error {
 		if err != nil {
 			return err
 		}
-		log.Printf("[secrets] at-rest encryption ready; backfill encrypted %d plaintext value(s)", n)
+		slog.Info("[secrets] at-rest encryption ready", "backfilled_plaintext_values", n)
 		activeSecretBox.Store(box)
+		sub := deriveSubKey(key, trafficTraceDomain)
+		trafficTraceKey.Store(&sub)
 		return nil
 	})
 }
@@ -325,7 +364,7 @@ func loadSecretKey(ctx context.Context, conn *sql.Conn, keyDir string) ([]byte, 
 		_ = os.Remove(path)
 		return nil, fmt.Errorf("write secret key: %w", err)
 	}
-	log.Printf("[secrets] new secret key written to %s", path)
+	slog.Info("[secrets] new secret key written", "path", path)
 	return key, nil
 }
 
