@@ -32,6 +32,7 @@ import {
   ReportStateBadge,
   VerificationBadge,
 } from "../_components/findings-table";
+import { FindingAnalysisTab } from "./enrichment";
 import { FindingLineageView } from "./lineage";
 
 const SEVERITIES: Severity[] = ["critical", "high", "medium", "low"];
@@ -179,7 +180,9 @@ function FindingDetailInner() {
         </div>
         <TabsList>
           <TabsTrigger value="overview">{t("Overview")}</TabsTrigger>
+          <TabsTrigger value="analysis">{t("Analysis")}</TabsTrigger>
           <TabsTrigger value="lineage">{t("Exploration graph")}</TabsTrigger>
+
         </TabsList>
       </header>
 
@@ -407,6 +410,11 @@ function FindingDetailInner() {
               </CardContent>
             </Card>
           </div>
+        </TabsContent>
+
+        {/* Analysis: AI/human enrichment overlay + verbatim reproduction + evidence screenshots (RedDragon) */}
+        <TabsContent value="analysis" className="mt-0">
+          <FindingAnalysisTab finding={finding} />
         </TabsContent>
 
         {/* Exploration graph: the attack chain traced back from the task's initial node to this finding's node */}

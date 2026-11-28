@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/knowledge"
 	acperm "github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -182,6 +183,9 @@ type ToolSet struct {
 	// enrich, if set, receives async auto-completion triggers (DNS resolve for a
 	// domain, HTTP probe for a site). nil = no engine enrichment.
 	enrich EnrichTrigger
+	// kb, when set, enables the knowledge-base tools (search_knowledge /
+	// list_knowledge_categories, RedDragon Phase 2D); nil = tools not offered.
+	kb *knowledge.Service
 	// notify, if set, wakes the task's planner after a graph change that should be
 	// re-planned promptly (currently: a new hint). nil = no wake (the hint is still
 	// stored and read on the next round triggered by other events). debounced.
@@ -1590,7 +1594,26 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			"items": obj(map[string]any{"traffic_id": str("a real traffic ID returned by traffic_search"), "role": map[string]any{"type": "string", "enum": []string{"baseline", "proof", "verification", "supporting"}}, "note": str("how this traffic supports the finding's conclusion")}, "traffic_id")},
 		"counterevidence":      str("optional: what you tested that did not work (variants, paths, or bypasses that were blocked or came back negative). Fill it when your confidence is not high; omitting it never blocks reporting."),
 		"confidence_rationale": str("optional: why the conclusion holds (which observation rules out the benign explanation). Fill it when your confidence is not high; omitting it never blocks reporting."),
-		"force_register":       map[string]any{"type": "boolean", "description": "optional: register even though the advisory duplicate check would suppress this finding. Use it only after a suppression when the new evidence is in fact a distinct defect (different endpoint, parameter or root cause); the suppression answer says so and names the finding it matched."},
+		"reproduction": map[string]any{"type": "object", "description": "optional but strongly recommended for HTTP findings: the structured exploitation record captured while you tested, so the report's test-process section shows the REAL steps verbatim (it is rendered as-is; nothing is AI-reconstructed later). Copy each request/response VERBATIM from your actual session output — full raw HTTP messages, not curl-style or elided. provenance states where the steps came from (e.g. 'recorded during manual verification in this task').",
+			// NOTE: properties is a PLAIN map, not obj(): obj() returns a full
+			// {type, properties, required} wrapper, and nesting that wrapper under
+			// "properties" double-wraps the schema — the stray nested "type":
+			// "object" key then reads as a property named "type", which strict
+			// upstream validators (e.g. GLM behind Anthropic-compatible gateways)
+			// reject with a generic parameter error on EVERY request.
+			"properties": map[string]any{
+				"entry_point":   str("how the vuln is reached (URL / endpoint)"),
+				"prerequisites": map[string]any{"type": "array", "items": str(""), "description": "what must be true first (account, role, captcha, ...); include how to obtain it when known"},
+				"steps": map[string]any{"type": "array", "description": "ordered exploitation steps",
+					"items": obj(map[string]any{
+						"request":  str("the exact raw HTTP request sent (verbatim, from your session)"),
+						"response": str("the exact raw HTTP response observed (verbatim; omit when not captured)"),
+						"expected": str("what this step is expected to show"),
+						"proves":   str("what this step proves for the finding"),
+					}, "request")},
+				"provenance": str("where these steps came from"),
+			}},
+		"force_register": map[string]any{"type": "boolean", "description": "optional: register even though the advisory duplicate check would suppress this finding. Use it only after a suppression when the new evidence is in fact a distinct defect (different endpoint, parameter or root cause); the suppression answer says so and names the finding it matched."},
 	}, "vulnclass", "severity", "summary"), func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 		var a struct {
 			VulnClass, Name, Severity, Summary, Evidence string
@@ -1601,6 +1624,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			AssetIDs                                     []json.RawMessage `json:"asset_ids"`
 			TrafficRefs                                  []db.TrafficRef   `json:"traffic_refs"`
 			EvidenceHintID                               json.RawMessage   `json:"evidence_hint_id"`
+			Reproduction                                 json.RawMessage   `json:"reproduction"`
 		}
 		if err := json.Unmarshal(in, &a); err != nil {
 			return actool.Errorf(err.Error()), nil
@@ -1639,7 +1663,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 				return actool.Errorf(err.Error()), nil
 			}
 		}
-		input := db.RecordFindingInput{TaskID: t.taskID, ExplorationID: t.ts.ID(), IntentID: pid(a.IntentID), VulnClass: a.VulnClass, Name: a.Name, Severity: a.Severity, Summary: a.Summary, Evidence: a.Evidence, Worker: t.worker, AssetIDs: pidList(a.AssetIDs), Counterevidence: a.Counterevidence, ConfidenceRationale: a.ConfidenceRationale}
+		input := db.RecordFindingInput{TaskID: t.taskID, ExplorationID: t.ts.ID(), IntentID: pid(a.IntentID), VulnClass: a.VulnClass, Name: a.Name, Severity: a.Severity, Summary: a.Summary, Evidence: a.Evidence, Worker: t.worker, AssetIDs: pidList(a.AssetIDs), Counterevidence: a.Counterevidence, ConfidenceRationale: a.ConfidenceRationale, Reproduction: a.Reproduction}
 		// Advisory dedup (agent/triage.go): a decision model answers "same defect as
 		// an already registered finding?" in one small request instead of a
 		// main-model turn. A confident duplicate is not registered a second time —

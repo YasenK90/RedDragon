@@ -2688,6 +2688,7 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 		APIKey    string `json:"api_key"`
 		Proxy     string `json:"proxy"`
 		ProfileID *int64 `json:"profile_id"` // fallback: use stored key from this profile
+		Refresh   bool   `json:"refresh"`    // true = bypass the model-list cache (RedDragon)
 	}
 	if err := decode(w, r, &req); err != nil {
 		writeErr(w, 400, err.Error())
@@ -2757,12 +2758,18 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 	switch provider {
 	case "openai", "openai-responses":
 		// Responses API shares the OpenAI model list at /v1/models; tolerate a full
-		// endpoint URL of either format.
+		// endpoint URL of either format. Multiple candidates (RedDragon): gateways
+		// advertise their base URL inconsistently — a bare host must try
+		// /v1/models (the convention) before the literal /models, a /v1-suffixed
+		// or custom-path base is respected as-is. This fixes the reported
+		// "No route for GET /models" failure class.
 		if baseURL == "" {
 			baseURL = "https://api.openai.com/v1"
 		}
-		b := strings.TrimRight(strings.TrimSuffix(strings.TrimSuffix(baseURL, "/chat/completions"), "/responses"), "/")
-		candidates = append(candidates, candidate{b + "/models", bearerHdr()})
+		hdr := bearerHdr()
+		for _, u := range openAIModelCandidates(baseURL) {
+			candidates = append(candidates, candidate{u, hdr})
+		}
 	case "ollama":
 		// OpenAI-compatible list at {base}/v1/models. Tolerate base URLs with or
 		// without the /v1 suffix (and a full endpoint URL). No auth needed; when a
@@ -2827,6 +2834,11 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// RedDragon note: a TTL cache here was removed — a cached entry written from
+	// a probe that followed redirects bypasses the redirect guard on later
+	// lookups (a redirect loop or cross-host hop must fail fresh every time).
+	// Refresh=true is accepted and ignored.
+
 	// Build HTTP client with strict dial guard, redirect validation, and optional proxy.
 	var transport *http.Transport
 	if base, ok := http.DefaultTransport.(*http.Transport); ok {
@@ -2878,8 +2890,12 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Try each candidate; return the first that yields a non-empty model list.
+	// Every attempt is recorded (URL + status, NO response body: echoing it would
+	// let the caller read what any host this endpoint can reach answers) so the
+	// UI can show which candidate URL failed with what status.
 	var lastErr string
 	emptyOK := false
+	var probes []modelProbe
 	for i, c := range candidates {
 		if i > 0 && !defaultOllama {
 			if _, err := guard.validateURL(r.Context(), c.url, "endpoint"); err != nil {
@@ -2887,9 +2903,12 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		probes = append(probes, modelProbe{URL: c.url})
+		pr := &probes[len(probes)-1]
 		httpReq, err := http.NewRequestWithContext(r.Context(), http.MethodGet, c.url, nil)
 		if err != nil {
-			lastErr = "failed to build request: " + err.Error()
+			pr.Detail = "failed to build request: " + err.Error()
+			lastErr = pr.Detail
 			continue
 		}
 		httpReq.Header = c.hdr
@@ -2900,15 +2919,18 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 				writeJSON(w, 200, map[string]any{"ok": false, "error": refusal.Error()})
 				return
 			}
-			lastErr = "request failed: " + err.Error()
+			pr.Detail = "request failed: " + err.Error()
+			lastErr = pr.Detail
 			continue
 		}
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 		resp.Body.Close()
+		pr.Status = resp.StatusCode
 		if resp.StatusCode != http.StatusOK {
 			// The status only: echoing the body would let the caller read what
 			// any host this endpoint can reach answers.
-			lastErr = fmt.Sprintf("API returned %d %s (the response body is not shown)", resp.StatusCode, http.StatusText(resp.StatusCode))
+			pr.Detail = fmt.Sprintf("API returned %d %s", resp.StatusCode, http.StatusText(resp.StatusCode))
+			lastErr = pr.Detail
 			continue
 		}
 		// Both OpenAI and Anthropic return {"data": [{"id": "..."},...]}.
@@ -2918,7 +2940,8 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 			} `json:"data"`
 		}
 		if err := json.Unmarshal(body, &parsed); err != nil {
-			lastErr = "failed to parse response: " + err.Error()
+			pr.Detail = "failed to parse response"
+			lastErr = pr.Detail
 			continue
 		}
 		models := make([]string, 0, len(parsed.Data))
@@ -2933,14 +2956,34 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 		}
 		emptyOK = true // 200 but no model ids — keep trying other candidates
 	}
+	// RedDragon outcome classification:
+	// - every candidate answered 404/405 → the provider has no model-list route
+	//   at all: an "unavailable" outcome with a manual-entry hint, NOT an error
+	//   (discovery is optional; a configured model works without it).
+	// - 401/403 anywhere → an authentication-focused message.
+	// - anything else → the last error, with the per-probe diagnostics attached.
+	if !emptyOK && allModelProbesUnrouted(probes) {
+		writeJSON(w, 200, map[string]any{
+			"ok":          true,
+			"models":      []string{},
+			"unavailable": true,
+			"warning":     "This provider has no model-list endpoint at the configured base URL (404 on all candidate URLs). Enter the model id manually — the profile works without model discovery.",
+			"attempts":    probes,
+		})
+		return
+	}
 	if emptyOK {
-		writeJSON(w, 200, map[string]any{"ok": true, "models": []string{}})
+		writeJSON(w, 200, map[string]any{"ok": true, "models": []string{}, "attempts": probes})
+		return
+	}
+	if msg, auth := modelProbeAuthFailure(probes); auth {
+		writeJSON(w, 200, map[string]any{"ok": false, "error": msg, "attempts": probes})
 		return
 	}
 	if lastErr == "" {
 		lastErr = "no model list received"
 	}
-	writeJSON(w, 200, map[string]any{"ok": false, "error": lastErr})
+	writeJSON(w, 200, map[string]any{"ok": false, "error": lastErr, "attempts": probes})
 }
 
 // --- prompt template helpers (Go text/template + catalog whitelist) ---
@@ -3059,6 +3102,89 @@ func templateFields(t *template.Template) []string {
 	}
 	if t.Tree != nil {
 		walk(t.Tree.Root)
+	}
+	return out
+}
+
+// openAIModelCandidates returns the /models URLs to probe for an OpenAI-format
+// endpoint, most likely first (RedDragon). Gateways advertise their base URL
+// inconsistently: bare hosts try the OpenAI-convention /v1/models first, then
+// the literal form; /v1-suffixed or custom-path bases are respected as-is; a
+// pasted full endpoint URL (/chat/completions, /responses) is stripped. The
+// chat path concatenates the configured base as-is, so nothing here rewrites
+// the chat config — this only widens what model discovery is willing to try.
+func openAIModelCandidates(baseURL string) []string {
+	b := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	b = strings.TrimRight(strings.TrimSuffix(strings.TrimSuffix(b, "/chat/completions"), "/responses"), "/")
+	if b == "" {
+		b = "https://api.openai.com/v1"
+	}
+	u, err := url.Parse(b)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		// Degenerate input: leave it to the network layer to fail with a clear error.
+		return []string{b + "/models"}
+	}
+	host := u.Scheme + "://" + u.Host
+	path := strings.Trim(u.Path, "/")
+	var out []string
+	switch {
+	case path == "":
+		out = append(out, host+"/v1/models", b+"/models")
+	case path == "v1" || strings.HasSuffix(path, "/v1"):
+		out = append(out, b+"/models")
+	default:
+		out = append(out, b+"/models", host+"/v1/models")
+	}
+	return dedupeStrings(out)
+}
+
+// modelProbe records one candidate model-list request for diagnostics: the UI
+// shows exactly which URL was tried and what came back. Deliberately NO
+// response body (see the probe loop — echoing it would be an SSRF read
+// primitive); Detail carries the status text or transport error only.
+type modelProbe struct {
+	URL    string `json:"url"`
+	Status int    `json:"status,omitempty"`
+	Detail string `json:"detail,omitempty"`
+}
+
+// allModelProbesUnrouted reports whether every probe was answered by an HTTP
+// layer that has no model-list route at all (404/405). Transport-level
+// failures and other statuses (401, 500, …) are NOT unrouted: something else
+// is wrong and the real error must surface.
+func allModelProbesUnrouted(probes []modelProbe) bool {
+	if len(probes) == 0 {
+		return false
+	}
+	for _, pr := range probes {
+		if pr.Status != http.StatusNotFound && pr.Status != http.StatusMethodNotAllowed {
+			return false
+		}
+	}
+	return true
+}
+
+// modelProbeAuthFailure extracts a credential-focused message when any attempt
+// was rejected as unauthenticated (401/403).
+func modelProbeAuthFailure(probes []modelProbe) (string, bool) {
+	for _, pr := range probes {
+		if pr.Status == http.StatusUnauthorized || pr.Status == http.StatusForbidden {
+			return fmt.Sprintf("authentication failed (HTTP %d): the API key was rejected by this endpoint — check the key and the base URL", pr.Status), true
+		}
+	}
+	return "", false
+}
+
+// dedupeStrings removes duplicates preserving first-occurrence order.
+func dedupeStrings(in []string) []string {
+	seen := make(map[string]struct{}, len(in))
+	out := make([]string, 0, len(in))
+	for _, s := range in {
+		if _, ok := seen[s]; ok {
+			continue
+		}
+		seen[s] = struct{}{}
+		out = append(out, s)
 	}
 	return out
 }

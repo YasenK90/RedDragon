@@ -340,6 +340,11 @@ type FindingDTO struct {
 	Evidence    string `json:"evidence"`
 	Report      string `json:"report,omitempty"` // detailed report (Markdown); returned only by the detail endpoint, empty in lists
 
+	// Reproduction is the structured, verbatim exploitation record (RedDragon
+	// Phase 2B); returned only by the detail endpoint, nil when the worker
+	// recorded none.
+	Reproduction json.RawMessage `json:"reproduction,omitempty"`
+
 	IntentID        string            `json:"intent_id,omitempty"`
 	ParamID         string            `json:"param_id,omitempty"`
 	TaskID          string            `json:"task_id,omitempty"`
@@ -485,6 +490,7 @@ func findingFromDB(f *db.DBFinding, assets map[int64]*db.Asset) FindingDTO {
 		Report:      f.Report,
 		TS:          rfc3339(f.CreatedAt),
 	}
+	d.Reproduction = f.Reproduction
 	d.Assets = findingAssetDTOs(f.AssetIDs, assets)
 	if f.TaskID != nil {
 		d.TaskID = i64s(*f.TaskID)

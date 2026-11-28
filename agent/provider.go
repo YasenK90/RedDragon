@@ -656,13 +656,43 @@ func clipBody(s string) string {
 	return s
 }
 
+// ConnAttempt is one raw HTTP attempt observed during a connection test,
+// reported back to the UI so a failed test shows WHICH step failed (HTTP status
+// and the gateway's response body) instead of a single opaque error. Status 0
+// means the request never produced an HTTP response (DNS failure, refused
+// connection, TLS error, timeout).
+type ConnAttempt struct {
+	Status int    `json:"status"`
+	Body   string `json:"body,omitempty"`
+}
+
+// connAttemptsOf converts llmrec wire attempts into the UI-facing ConnAttempt
+// shape (clipped bodies), for early-return paths that read the capture before
+// the deferred fill runs.
+func connAttemptsOf(ca []llmrec.Attempt) []ConnAttempt {
+	out := make([]ConnAttempt, 0, len(ca))
+	for _, a := range ca {
+		out = append(out, ConnAttempt{Status: a.Status, Body: clipBody(a.Body)})
+	}
+	return out
+}
+
 // TestConnection makes a minimal real completion to verify the provider/model/
 // endpoint/key actually work. Returns the round-trip latency and the model's
 // reply text.
 func TestConnection(ctx context.Context, c Config) (time.Duration, string, error) {
+	lat, reply, _, err := TestConnectionDiagnostics(ctx, c)
+	return lat, reply, err
+}
+
+// TestConnectionDiagnostics is TestConnection plus the per-HTTP-attempt wire
+// diagnostics captured from the transport layer. The attempts are returned to
+// the caller (and still logged server-side) so the profile editor can show the
+// user exactly what the endpoint answered.
+func TestConnectionDiagnostics(ctx context.Context, c Config) (lat time.Duration, reply string, attempts []ConnAttempt, err error) {
 	prov, err := c.NewProvider()
 	if err != nil {
-		return 0, "", err
+		return 0, "", nil, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -671,7 +701,12 @@ func TestConnection(ctx context.Context, c Config) (time.Duration, string, error
 	// once norma decodes the response into StreamEvents. quotaAwareTransport finds
 	// this Capture on the context and fills in each HTTP attempt's status and body.
 	ctx, capt := llmrec.NewCapture(ctx)
-	defer logTestConnection(c, capt)
+	defer func() {
+		logTestConnection(c, capt)
+		for _, a := range capt.Attempts() {
+			attempts = append(attempts, ConnAttempt{Status: a.Status, Body: clipBody(a.Body)})
+		}
+	}()
 	// A connection test is a one-shot path that bypasses agentcore's session loop, so
 	// nobody attaches a session id to the context. For endpoints configured with a
 	// SessionHeaderKey (e.g. opencode zen mandates the x-opencode-session header and
@@ -691,7 +726,7 @@ func TestConnection(ctx context.Context, c Config) (time.Duration, string, error
 	// EscalateMaxTokens stays false: don't raise the cap and retry on truncation, to
 	// avoid burning tokens in a resume loop.
 	probe := &connTestProvider{inner: prov}
-	reply, err := agentcore.Run(ctx, agentcore.Options{
+	reply, err = agentcore.Run(ctx, agentcore.Options{
 		Provider:       probe,
 		SystemPrompt:   []string{"You are a connection test. Just output the two characters OK — no thinking, no explanation, nothing else."},
 		Tools:          []actool.CoreTool{}, // not nil: nil means the SDK's unconfined file and shell tools
@@ -703,22 +738,22 @@ func TestConnection(ctx context.Context, c Config) (time.Duration, string, error
 		// some models answer the test with a call to one of them instead of OK.
 		DisableBackgroundTasks: true,
 	}, "ping")
-	lat := time.Since(start)
+	lat = time.Since(start)
 	if err != nil {
 		if c.Format == FormatBedrockGateway {
-			attempts := capt.Attempts()
-			if len(attempts) > 0 && attempts[len(attempts)-1].Status >= 400 {
-				return lat, "", fmt.Errorf("Bedrock gateway returned HTTP %d", attempts[len(attempts)-1].Status)
+			ca := capt.Attempts()
+			if len(ca) > 0 && ca[len(ca)-1].Status >= 400 {
+				return lat, "", connAttemptsOf(ca), fmt.Errorf("Bedrock gateway returned HTTP %d", ca[len(ca)-1].Status)
 			}
-			return lat, "", fmt.Errorf("Bedrock gateway connection failed")
+			return lat, "", connAttemptsOf(ca), fmt.Errorf("Bedrock gateway connection failed")
 		}
-		return lat, "", err
+		return lat, "", attempts, err
 	}
 	// Reject tool-call replies (#526): the connection test asks for plain text
 	// with no tools; a model answering with a tool call or tool_calls/tool_use
 	// finish reason must not be reported as Connected even if it also emitted text.
 	if probe.sawToolCall || isToolCallStopReason(probe.stopReason) {
-		return lat, "", fmt.Errorf("the model returned a tool call instead of a text reply (finish_reason=%q)", probe.stopReason)
+		return lat, "", attempts, fmt.Errorf("the model returned a tool call instead of a text reply (finish_reason=%q)", probe.stopReason)
 	}
 	// err==nil is not enough: requests that go through while the model emits nothing
 	// at all really happen (thinking burned the whole budget, the body got swallowed
@@ -727,9 +762,9 @@ func TestConnection(ctx context.Context, c Config) (time.Duration, string, error
 	// the discrepancy this check eliminates. No visible body = fail.
 	reply = strings.TrimSpace(reply)
 	if reply == "" {
-		return lat, "", fmt.Errorf("the model returned no content (the request went through, but no text was returned)")
+		return lat, "", attempts, fmt.Errorf("the model returned no content (the request went through, but no text was returned)")
 	}
-	return lat, reply, nil
+	return lat, reply, attempts, nil
 }
 
 // connTestProvider observes the raw provider response during TestConnection so

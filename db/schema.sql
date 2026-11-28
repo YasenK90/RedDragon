@@ -563,6 +563,10 @@ ALTER TABLE tasks ADD COLUMN IF NOT EXISTS plan_quiet_mode BOOLEAN NOT NULL DEFA
 -- Approval gate for asset targets, opt-in per task; backfills old databases. false (default) = no gate, behaviour unchanged.
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS target_gate BOOLEAN NOT NULL DEFAULT false;
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS llm_rotate BOOLEAN NOT NULL DEFAULT false;
+-- Per-task egress override (RedDragon Phase 2F): '' = follow the global capture/upstream
+-- configuration | direct = Bash traffic leaves without the capture proxy | proxy = force the
+-- global egress proxy even when capture is off. Backfills old databases with '' (follow global).
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS egress TEXT NOT NULL DEFAULT '';
 -- Concurrency-limit hold state; backfills old databases. true=queued due to the concurrency limit, auto-starts when a slot frees up.
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS queued BOOLEAN NOT NULL DEFAULT false;
 -- Asset coverage feature switch; backfills old databases. true (default)=compute/show test coverage, auto-accumulate test scope,
@@ -1259,6 +1263,10 @@ ALTER TABLE findings ADD COLUMN IF NOT EXISTS verification_note TEXT NOT NULL DE
 -- Reporter-supplied reasoning, both optional (empty = not given): counterevidence is what was
 -- tested and did not work; confidence_rationale is why the conclusion holds.
 ALTER TABLE findings ADD COLUMN IF NOT EXISTS counterevidence TEXT NOT NULL DEFAULT '';
+-- Structured, verbatim exploitation record captured in-situ by report_finding (RedDragon
+-- Phase 2B, from AntiFox): entry point, prerequisites, exact request/response steps,
+-- provenance. NULL = none recorded; reports fall back to the Evidence markdown.
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS reproduction JSONB;
 ALTER TABLE findings ADD COLUMN IF NOT EXISTS confidence_rationale TEXT NOT NULL DEFAULT '';
 -- Report stage after triage (none / submitted / accepted / rejected / duplicate).
 -- Separate from status so a finding can be confirmed and submitted at once; RSI

@@ -2752,5 +2752,11 @@
   "Only for a self-hosted Bot API server or a relay. Changing it requires entering the token again.": "Yalnızca kendi barındırdığınız bir Bot API sunucusu veya aktarıcı için. Değiştirirseniz token'ı yeniden girmeniz gerekir.",
   "The bot uses long polling, so ARTEX opens no inbound port. Messages it sends contain summaries and links, never evidence bodies or credentials.": "Bot uzun yoklama kullanır, bu yüzden ARTEX gelen bağlantılar için port açmaz. Gönderdiği mesajlar yalnızca özet ve bağlantı içerir; asla kanıt gövdesi veya kimlik bilgisi içermez.",
   "The bot is off. Enter a token and switch it on.": "Bot kapalı. Bir token girin ve botu açın.",
-  "No chat is allowed yet: the bot refuses every chat and replies with its chat ID. Add your chat ID here to start using it.": "Henüz hiçbir sohbete izin verilmedi: bot her sohbeti reddeder ve sohbet kimliğini yanıtında bildirir. Kullanmaya başlamak için sohbet kimliğinizi buraya ekleyin."
+  "No chat is allowed yet: the bot refuses every chat and replies with its chat ID. Add your chat ID here to start using it.": "Henüz hiçbir sohbete izin verilmedi: bot her sohbeti reddeder ve sohbet kimliğini yanıtında bildirir. Kullanmaya başlamak için sohbet kimliğinizi buraya ekleyin.",
+  "Welcome back — sign in to continue using RedDragon": "Tekrar hoş geldiniz — RedDragon'u kullanmaya devam etmek için oturum açın",
+  "First time using RedDragon? Enter the setup token from the server log, then set a login password for the account (at least 12 characters)": "RedDragon'u ilk kez mi kullanıyorsunuz? Sunucu günlüğündeki kurulum belirtecini girin, ardından hesap için bir giriş parolası belirleyin (en az 12 karakter)",
+  "Analysis": "Analiz",
+  "Model discovery unavailable — enter the model id manually": "Model keşfi kullanılamıyor — model kimliğini elle girin",
+  "Reports": "Raporlar",
+  "Knowledge": "Bilgi"
 }

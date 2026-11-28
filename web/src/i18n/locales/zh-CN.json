@@ -2752,5 +2752,11 @@
   "Only for a self-hosted Bot API server or a relay. Changing it requires entering the token again.": "仅用于自托管的 Bot API 服务器或中转。修改后需要重新填写 Token。",
   "The bot uses long polling, so ARTEX opens no inbound port. Messages it sends contain summaries and links, never evidence bodies or credentials.": "机器人使用长轮询，因此 ARTEX 不会开放任何入站端口。它发送的消息只包含摘要和链接，绝不包含证据正文或凭据。",
   "The bot is off. Enter a token and switch it on.": "机器人已关闭。请填写 Token 并将其开启。",
-  "No chat is allowed yet: the bot refuses every chat and replies with its chat ID. Add your chat ID here to start using it.": "尚未允许任何聊天：机器人会拒绝所有聊天，并在回复中告知其聊天 ID。在此添加你的聊天 ID 即可开始使用。"
+  "No chat is allowed yet: the bot refuses every chat and replies with its chat ID. Add your chat ID here to start using it.": "尚未允许任何聊天：机器人会拒绝所有聊天，并在回复中告知其聊天 ID。在此添加你的聊天 ID 即可开始使用。",
+  "Welcome back — sign in to continue using RedDragon": "欢迎回来 — 登录以继续使用 RedDragon",
+  "First time using RedDragon? Enter the setup token from the server log, then set a login password for the account (at least 12 characters)": "首次使用 RedDragon？请输入服务器日志中的设置令牌，然后为账户设置登录密码（至少 12 个字符）",
+  "Analysis": "分析",
+  "Model discovery unavailable — enter the model id manually": "模型发现不可用 — 请手动输入模型 ID",
+  "Reports": "报告",
+  "Knowledge": "知识"
 }

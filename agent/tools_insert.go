@@ -677,7 +677,7 @@ func splitLines(s string) []string {
 
 // WorkerTools returns the tool set for a work agent.
 func (t *ToolSet) WorkerTools() []actool.CoreTool {
-	return []actool.CoreTool{
+	out := []actool.CoreTool{
 		// list_findings stays: check the task's confirmed findings before reporting, to
 		// avoid reporting the same finding twice.
 		t.listFindings(),
@@ -713,7 +713,11 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		// planner/main (reading context, cross-work retrospection are planning duties; a
 		// worker only executes and writes back its single intent):
 		// list_facts / list_companies / list_worker_traces.
+		// Knowledge base (RedDragon Phase 2D): offered only when the service is
+		// wired (SetKnowledgeStore); nil → no knowledge tools at all.
 	}
+	out = append(out, t.knowledgeTools()...) // nil service → nothing appended
+	return out
 }
 
 // MainAgentTools returns the human-interface tool set.

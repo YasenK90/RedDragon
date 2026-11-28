@@ -1,20 +1,20 @@
-# ARTEX from the published GHCR image, with the same PostgreSQL service as
+# RedDragon from the published GHCR image, with the same PostgreSQL service as
 # docker-compose.yml. Use this file to run and update without a git checkout:
 #
 #   docker compose -f docker-compose.ghcr.yml pull
 #   docker compose -f docker-compose.ghcr.yml up -d
 #
-# The image is published from the next tagged release: v0.7.0 predates the
-# GHCR publish step, so the pull above fails with "denied" until then. Use
-# `docker compose up -d --build` with docker-compose.yml in the meantime.
+# The image is published on each tagged release (v1.0.0 onward) and is public,
+# so the pull above needs no registry login. Use `docker compose up -d --build`
+# with docker-compose.yml if you prefer a checkout build.
 #
-# Set POSTGRES_PASSWORD in .env. Pin the image with ARTEX_IMAGE_TAG=v0.7.1 in
+# Set POSTGRES_PASSWORD in .env. Pin the image with ARTEX_IMAGE_TAG=v1.0.0 in
 # .env; unset uses latest. The image carries the built-in /app/skills; this file
 # does not mount a host skills/ directory. To use custom skills, copy them into a
 # host directory and add `- ./skills:/app/skills` to the artex volumes.
 services:
   postgres:
-    image: postgres:16-alpine
+    image: pgvector/pgvector:pg16
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-artex}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Please set POSTGRES_PASSWORD in .env}
@@ -29,7 +29,7 @@ services:
     restart: unless-stopped
 
   artex:
-    image: ghcr.io/baarai/artex:${ARTEX_IMAGE_TAG:-latest}
+    image: ghcr.io/yasenk90/reddragon:${ARTEX_IMAGE_TAG:-latest}
     # Agent processes run as an unprivileged executor (-exec-uid): no setuid program
     # or file capability may raise them back to root.
     security_opt:

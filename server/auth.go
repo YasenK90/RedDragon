@@ -17,6 +17,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Autumn-27/artex/db"
 	"github.com/golang-jwt/jwt/v5"
 	"golang.org/x/crypto/bcrypt"
 
@@ -262,6 +263,44 @@ func jwtSubject(tokenStr string, key []byte) string {
 	return claims.Subject
 }
 
+// rbacClaims carries the named-account identity inside the JWT: uid = rbac user
+// id, ver = the user's token_version at issue time. Legacy tokens (no uid) are
+// the single-admin session and resolve to full access (see rbac_enforce.go).
+type rbacTokenClaims struct {
+	jwt.RegisteredClaims
+	UID string `json:"uid,omitempty"`
+	Ver int    `json:"ver,omitempty"`
+}
+
+// signUserJWT issues a 7-day HS256 token bound to a named RBAC account.
+func signUserJWT(key []byte, u *db.RBACUser) (string, error) {
+	return jwt.NewWithClaims(jwt.SigningMethodHS256, rbacTokenClaims{
+		RegisteredClaims: jwt.RegisteredClaims{
+			Subject:   "ARTEX",
+			ExpiresAt: jwt.NewNumericDate(time.Now().Add(jwtTTL)),
+			IssuedAt:  jwt.NewNumericDate(time.Now()),
+		},
+		UID: u.ID,
+		Ver: u.TokenVersion,
+	}).SignedString(key)
+}
+
+// rbacClaims parses tokenStr and returns (uid, tokenVersion) when it is a
+// valid named-account token; ("", 0) for legacy tokens or invalid input.
+func rbacClaims(tokenStr string, key []byte) (string, int) {
+	var claims rbacTokenClaims
+	t, err := jwt.ParseWithClaims(tokenStr, &claims, func(t *jwt.Token) (any, error) {
+		if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
+			return nil, fmt.Errorf("unexpected signing method")
+		}
+		return key, nil
+	})
+	if err != nil || !t.Valid {
+		return "", 0
+	}
+	return claims.UID, claims.Ver
+}
+
 // approver is who a human decision is recorded for: the subject of the
 // request's session token.
 func (s *Server) approver(r *http.Request) string {
@@ -356,7 +395,7 @@ func (s *Server) requireAuth(h http.Handler) http.Handler {
 				return
 			}
 		}
-		h.ServeHTTP(w, r)
+		s.rbacEnforce(h).ServeHTTP(w, r)
 	})
 }
 
@@ -645,7 +684,38 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request, getSetting func(s
 		writeErr(w, 400, "Invalid request format")
 		return
 	}
-	if req.Username != "ARTEX" {
+	// Named accounts (RedDragon Phase 2G): any username other than the legacy
+	// "ARTEX" resolves against the RBAC users table. Empty username = the legacy
+	// client behavior (treated as "ARTEX").
+	if name := strings.TrimSpace(req.Username); name != "" && name != "ARTEX" {
+		if s.m != nil && s.m.pg != nil {
+			u, uerr := s.m.pg.GetRBACUserByUsername(name)
+			if uerr == nil && u != nil {
+				if !u.Enabled {
+					writeErr(w, 403, "account is disabled")
+					return
+				}
+				if bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(req.Password)) != nil {
+					s.sAudit(r, name, "auth", "login_failed", "fail", "", nil)
+					writeErr(w, 401, "Incorrect username or password")
+					return
+				}
+				s.loginLimit.reset(ip)
+				tok, terr := signUserJWT(s.jwtKey, u)
+				if terr != nil {
+					writeErr(w, 500, "token generation failed")
+					return
+				}
+				s.sAudit(r, name, "auth", "login", "success", "", nil)
+				writeJSON(w, 200, map[string]any{"token": tok})
+				return
+			}
+			if uerr != nil && uerr.Error() != "sql: no rows in result set" {
+				writeErr(w, 503, errDataSourceUnavailable)
+				return
+			}
+			s.sAudit(r, name, "auth", "login_failed", "fail", "unknown user", nil)
+		}
 		writeErr(w, 401, "Incorrect username or password")
 		return
 	}
@@ -675,5 +745,6 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request, getSetting func(s
 		writeErr(w, 500, "token generation failed")
 		return
 	}
+	s.sAudit(r, "ARTEX", "auth", "login", "success", "", nil)
 	writeJSON(w, 200, map[string]any{"token": tok})
 }

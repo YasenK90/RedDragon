@@ -17,8 +17,6 @@ import type {
   Asset,
   AssetInterceptRule,
   AssetInterceptRuleInput,
-  TaskCredential,
-  TaskCredentialInput,
   Audit,
   BatchCategoryItem,
   BatchControlItem,
@@ -37,12 +35,15 @@ import type {
   DeleteTaskOptions,
   DeleteTaskResult,
   Edge,
+  EnrichJob,
   EvidenceBodyPreview,
   ExplorationNodePage,
   ExplorationNodeQuery,
   Finding,
   FindingAssetTree,
   FindingDeepenResponse,
+  FindingEnrichment,
+  FindingEvidence,
   FindingGroupsPage,
   FindingQuery,
   FindingRetest,
@@ -60,6 +61,11 @@ import type {
   InterceptRule,
   JudgeConfig,
   JudgeUsage,
+  KnowledgeConfig,
+  KnowledgeDoc,
+  KnowledgeHit,
+  KnowledgeLog,
+  LLMModelProbe,
   LLMPoolStatus,
   LLMProfile,
   LLMRecordDetail,
@@ -67,6 +73,7 @@ import type {
   LLMRetryOverride,
   LLMRetryPolicy,
   LLMTask,
+  LLMTestAttempt,
   MCPServer,
   MCPTool,
   MissingSkill,
@@ -77,6 +84,10 @@ import type {
   NotificationMeta,
   PromptVar,
   PromptVersion,
+  ReportJob,
+  ReportRecord,
+  ReportSettings,
+  ReportTemplate,
   SessionTokenUsage,
   Settings,
   Severity,
@@ -98,6 +109,8 @@ import type {
   TaskAssetScopeMutation,
   TaskCategory,
   TaskConstraint,
+  TaskCredential,
+  TaskCredentialInput,
   TaskGoal,
   TaskLLMResolutions,
   TaskNode,
@@ -1025,8 +1038,7 @@ export const api = {
   // Channels are multi-instance resources (several bots of the same kind, each with its own
   // filter rules), so they form their own group instead of the flat settings key/value store.
   notifyMeta: () => get<NotificationMeta>(`/notify/meta`),
-  notifyChannels: () =>
-    get<{ channels: NotificationChannel[] }>(`/notify/channels`).then((r) => arr(r.channels)),
+  notifyChannels: () => get<{ channels: NotificationChannel[] }>(`/notify/channels`).then((r) => arr(r.channels)),
   notifyCreateChannel: (payload: {
     name: string;
     kind: string;
@@ -1161,8 +1173,16 @@ export const api = {
     custom_headers = "",
     max_tokens_field?: string, // ""=max_tokens | "max_completion_tokens"; omitted = the stored profile's choice
   ) =>
-    // reply = the model's actual reply (truncated); the backend marks a profile that replies with nothing as failed
-    post<{ ok: boolean; error?: string; latency_ms?: number; model?: string; reply?: string }>("/llm/test", {
+    // reply = the model's actual reply (truncated); the backend marks a profile that replies with nothing as failed.
+    // attempts = the raw per-HTTP-attempt wire diagnostics (status + clipped body) so a failed test shows which step failed.
+    post<{
+      ok: boolean;
+      error?: string;
+      latency_ms?: number;
+      model?: string;
+      reply?: string;
+      attempts?: LLMTestAttempt[];
+    }>("/llm/test", {
       provider,
       model,
       base_url,
@@ -1216,13 +1236,31 @@ export const api = {
   // Global retry policy (count + interval for each of the five layers). All zeros = built-in defaults everywhere.
   llmRetryPolicy: () => get<LLMRetryPolicy>("/llm/retry-policy"),
   saveLLMRetryPolicy: (p: LLMRetryPolicy) => post<LLMRetryPolicy>("/llm/retry-policy", p),
-  fetchLLMModels: (provider: string, base_url: string, api_key: string, proxy = "", profile_id?: number) =>
-    post<{ ok: boolean; error?: string; models?: string[] }>("/llm/models", {
+  fetchLLMModels: (
+    provider: string,
+    base_url: string,
+    api_key: string,
+    proxy = "",
+    profile_id?: number,
+    refresh = false,
+  ) =>
+    post<{
+      ok: boolean;
+      error?: string;
+      models?: string[];
+      // true = the provider has no model-list route at all (404 on every candidate
+      // URL): not a failure — enter the model id manually; chat can still work.
+      unavailable?: boolean;
+      warning?: string;
+      cached?: boolean;
+      attempts?: LLMModelProbe[];
+    }>("/llm/models", {
       provider,
       base_url,
       api_key,
       proxy,
       profile_id,
+      refresh,
     }),
 
   // ---- agents ----
@@ -1327,8 +1365,12 @@ export const api = {
     t: Pick<Tool, "description" | "schema" | "agents" | "enabled" | "kind" | "exec" | "deferred">,
   ) => put<{ ok: boolean }>(`/tools/custom/${key}`, t),
   deleteCustomTool: (key: string) => del<{ deleted: string }>(`/tools/custom/${key}`),
-  testCustomTool: (body: { key?: string; kind: string; exec: Record<string, unknown>; params: Record<string, unknown> }) =>
-    post<{ output: string; is_error: boolean }>("/tools/custom/test", body),
+  testCustomTool: (body: {
+    key?: string;
+    kind: string;
+    exec: Record<string, unknown>;
+    params: Record<string, unknown>;
+  }) => post<{ output: string; is_error: boolean }>("/tools/custom/test", body),
   detectPython: () => post<{ python_interpreter: string }>("/settings/python/detect", {}),
 
   // ---- mcp ----
@@ -1538,4 +1580,144 @@ export const api = {
   // ledger, exact per call, covering per-agent bindings / pooling / interrupted spend).
   tokensByModel: (task: string) =>
     get<{ models: ModelTokenStat[] }>(`/llm/records/by-model?task=${encodeURIComponent(task)}`),
+
+  // ---- RedDragon deliverable reporting + finding enrichment/evidence ----
+
+  // generateReport starts async deliverable-report generation (docx | md).
+  // Returns immediately with the job snapshot; poll reportStatus.
+  generateReport: (
+    task: string,
+    opts?: { format?: "docx" | "md"; locale?: string; template_id?: string; finding_ids?: string[]; all?: boolean },
+  ) => {
+    const p = new URLSearchParams({ task });
+    if (opts?.format) p.set("format", opts.format);
+    if (opts?.locale) p.set("locale", opts.locale);
+    if (opts?.template_id) p.set("template_id", opts.template_id);
+    if (opts?.finding_ids?.length) p.set("finding_ids", opts.finding_ids.join(","));
+    if (opts?.all) p.set("all", "1");
+    return post<ReportJob>(`/report/generate?${p.toString()}`, {});
+  },
+  reportStatus: (task: string) => get<ReportJob>(`/report/status?task=${encodeURIComponent(task)}`),
+  // downloadReport fetches the finished deliverable for a task and saves it.
+  downloadReport: async (task: string) => {
+    const token = getToken();
+    const r = await fetch(`/api/report/download?task=${encodeURIComponent(task)}`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!r.ok) throw new Error(`download: ${r.status}`);
+    const blob = await r.blob();
+    const disp = r.headers.get("Content-Disposition") ?? "";
+    const m = disp.match(/filename="?([^"]+)"?/);
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = m?.[1] ?? `report-${task}`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  },
+  reportSettings: () => get<ReportSettings>("/report-settings"),
+  saveReportSettings: (rs: Partial<ReportSettings>) => put<ReportSettings>("/report-settings", rs),
+  uploadReportLogo: async (file: File) => {
+    const body = new FormData();
+    body.append("file", file);
+    const token = getToken();
+    const r = await fetch("/api/report-assets/logo", {
+      method: "POST",
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      body,
+    });
+    if (!r.ok) throw new Error(`upload: ${r.status}`);
+    return (await r.json()) as { logo_path: string; url: string };
+  },
+  reportTemplates: () => get<ReportTemplate[]>("/report-templates"),
+  saveReportTemplate: (t: Partial<ReportTemplate> & { name: string }) =>
+    t.id ? put<ReportTemplate>(`/report-templates/${t.id}`, t) : post<ReportTemplate>("/report-templates", t),
+  deleteReportTemplate: (id: number) => del<{ ok: boolean }>(`/report-templates/${id}`),
+  reports: () => get<ReportRecord[]>("/reports"),
+  // downloadReportByID saves a recorded deliverable from the reports register.
+  downloadReportByID: async (id: number) => {
+    const token = getToken();
+    const r = await fetch(`/api/reports/${id}/download`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!r.ok) throw new Error(`download: ${r.status}`);
+    const blob = await r.blob();
+    const disp = r.headers.get("Content-Disposition") ?? "";
+    const m = disp.match(/filename="?([^"]+)"?/);
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = m?.[1] ?? `report-${id}`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  },
+  deleteReport: (id: number) => del<{ ok: boolean }>(`/reports/${id}`),
+
+  // finding enrichment (AI-generated / human-edited structured overlay)
+  findingEnrichment: (id: string) =>
+    get<{ enrichment: FindingEnrichment | null }>(`/exploration/findings/${id}/enrichment`),
+  patchFindingEnrichment: (id: string, p: { name?: string; target?: string; severity?: string; status?: string }) =>
+    patch<{ enrichment: FindingEnrichment | null }>(`/exploration/findings/${id}/enrichment`, p),
+  enrichFinding: (id: string, locale?: string) =>
+    post<EnrichJob>(`/exploration/findings/${id}/enrich${locale ? `?locale=${encodeURIComponent(locale)}` : ""}`, {}),
+  enrichFindingStatus: (id: string) => get<EnrichJob>(`/exploration/findings/${id}/enrich/status`),
+
+  // finding evidence screenshots (per reproduction step)
+  findingEvidence: (id: string) =>
+    get<{ items: { evidence: FindingEvidence; url: string }[] }>(`/exploration/findings/${id}/evidence`),
+  uploadFindingEvidence: async (id: string, file: File, opts?: { caption?: string; step_index?: number }) => {
+    const body = new FormData();
+    body.append("file", file);
+    if (opts?.caption) body.append("caption", opts.caption);
+    if (opts?.step_index !== undefined) body.append("step_index", String(opts.step_index));
+    const token = getToken();
+    const r = await fetch(`/api/exploration/findings/${id}/evidence`, {
+      method: "POST",
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      body,
+    });
+    if (!r.ok) throw new Error(`upload: ${r.status}`);
+    return (await r.json()) as { evidence: FindingEvidence; url: string };
+  },
+  patchFindingEvidence: (id: string, eid: number, p: { caption?: string; step_index?: number; sort_order?: number }) =>
+    patch<{ ok: boolean }>(`/exploration/findings/${id}/evidence/${eid}`, p),
+  deleteFindingEvidence: (id: string, eid: number) =>
+    del<{ deleted: number }>(`/exploration/findings/${id}/evidence/${eid}`),
+  // ---- RedDragon knowledge base (Phase 2D) ----
+  knowledgeDocs: (scope?: "global" | "task", taskId?: number) => {
+    const p = new URLSearchParams();
+    if (scope) p.set("scope", scope);
+    if (taskId) p.set("task_id", String(taskId));
+    return get<KnowledgeDoc[]>(`/knowledge?${p.toString()}`);
+  },
+  knowledgeDoc: (id: string) => get<KnowledgeDoc>(`/knowledge/${id}`),
+  createKnowledgeDoc: (category: string, title: string, content: string, scope?: string, taskId?: number) =>
+    post<KnowledgeDoc>("/knowledge", { category, title, content, scope: scope ?? "global", task_id: taskId }),
+  updateKnowledgeDoc: (id: string, category: string, title: string, content: string) =>
+    put<KnowledgeDoc>(`/knowledge/${id}`, { category, title, content }),
+  deleteKnowledgeDoc: (id: string) => del<{ ok: boolean }>(`/knowledge/${id}`),
+  uploadKnowledgeDoc: async (file: File, scope?: string, taskId?: number) => {
+    const body = new FormData();
+    body.append("file", file);
+    body.append("category", "uploads");
+    if (scope) body.append("scope", scope);
+    if (taskId) body.append("task_id", String(taskId));
+    const token = getToken();
+    const r = await fetch("/api/knowledge/upload", { method: "POST", headers: token ? { Authorization: `Bearer ${token}` } : {}, body });
+    if (!r.ok) throw new Error(`upload: ${r.status}`);
+    return (await r.json()) as { id: number };
+  },
+  knowledgeCategories: () => get<{ categories: string[] }>("/knowledge/categories"),
+  searchKnowledge: (query: string, taskId?: number, top_k = 5) =>
+    post<{ hits: KnowledgeHit[]; mode: string }>("/knowledge/search", { query, task_id: taskId, top_k }),
+  knowledgeLogs: () => get<{ logs: KnowledgeLog[] }>("/knowledge/logs"),
+  knowledgeConfig: () => get<KnowledgeConfig>("/knowledge/config"),
+  saveKnowledgeConfig: (c: { enabled: boolean; base_url: string; model: string; api_key?: string; dim?: number; provider?: string }) =>
+    put<{ ok: boolean }>("/knowledge/config", c),
+  testKnowledgeEmbedder: () => post<{ ok: boolean; dim: number }>("/knowledge/config/test", {}),
+  reindexKnowledge: () => post<{ ok: boolean; indexed: number }>("/knowledge/reindex", {}),
 };

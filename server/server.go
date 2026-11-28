@@ -30,6 +30,7 @@ import (
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/egress"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/knowledge"
 	"github.com/Autumn-27/artex/llmpool"
 	"github.com/Autumn-27/artex/llmrec"
 	"github.com/Autumn-27/artex/report"
@@ -52,7 +53,21 @@ type Server struct {
 	ctx    context.Context
 
 	skillDir string // root directory for skill subdirectories
+	dataDir  string // platform data root (reports/, report_assets/evidence/, tasks/, transcripts/)
 	jwtKey   []byte // HS256 signing key loaded from / generated into keyDir/jwt.key
+
+	// reportMu/reportJobs track async deliverable-report generation per task
+	// (RedDragon reporting): POST /api/report/generate starts a job, the task
+	// detail and reports pages poll status. In-memory like chatBusy: a restart
+	// drops in-flight jobs and the user simply generates again.
+	reportMu   sync.Mutex
+	reportJobs map[string]*reportJob
+
+	// enrichMu/enrichJobs track async per-finding AI enrichment the same way
+	// (POST /api/exploration/findings/{id}/enrich). Persisted enrichment is the
+	// durable state; these only carry the live run.
+	enrichMu   sync.Mutex
+	enrichJobs map[int64]*enrichJob
 
 	scrubSecrets bool // drop ARTEX_PG_DSN and the API keys from the environment once read (binary only)
 
@@ -198,14 +213,39 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	if err != nil {
 		log.Fatalf("[auth] JWT key: %v", err)
 	}
-	s := &Server{m: m, engine: NewEngine(m), ctx: ctx, skillDir: skillDir, jwtKey: key, chatBusy: map[string]bool{},
+	s := &Server{m: m, engine: NewEngine(m), ctx: ctx, skillDir: skillDir, dataDir: dataDir, jwtKey: key, chatBusy: map[string]bool{},
 		chatCancel: map[string]context.CancelCauseFunc{}, triggerQ: map[string][]triggeredRun{},
 		triggerActive: map[string]int{}, triggerCfg: map[string]triggerBehavior{},
 		profChatAgents: map[int64]*agent.ChatAgent{},
 		provByProfile:  map[int64]*provEntry{},
 		taskAgents:     map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1),
-		loginLimit: newLoginLimiter(time.Now), pwdLimit: newLoginLimiter(time.Now)}
+		loginLimit: newLoginLimiter(time.Now), pwdLimit: newLoginLimiter(time.Now),
+		reportJobs: map[string]*reportJob{},
+		enrichJobs: map[int64]*enrichJob{}}
 	s.llmHealth, s.llmHealthSync = newLLMHealthRegistry(ctx, m.pg)
+	// Materialize the editable report-generation skill (skeleton + prompts) under
+	// the skill dir once: writes only MISSING files, so user edits survive restarts.
+	if err := report.SeedSkillFiles(skillDir); err != nil {
+		log.Printf("[report] skill seed: %v", err)
+	}
+	// RBAC bootstrap (RedDragon Phase 2G): seed catalog + system roles; migrate the
+	// legacy settings password into the builtin admin when no users exist yet.
+	s.bootstrapRBAC()
+	// Embedding provider env sync (RedDragon NVIDIA integration): the environment
+	// is authoritative when EMBEDDING_PROVIDER / NVIDIA_API_KEY are set. Then
+	// rebuild the semantic index in the background if the embedding identity
+	// changed since the last full index (never on an unchanged configuration).
+	if err := knowledge.SyncEmbedderFromEnv(m.pg); err != nil {
+		log.Printf("[knowledge] embedder env sync: %v", err)
+	}
+	go func() {
+		n, err := knowledge.NewService(m.pg).ReindexIfNeeded(s.ctx)
+		if err != nil {
+			log.Printf("[knowledge] startup reindex failed: %v", err)
+		} else if n > 0 {
+			log.Printf("[knowledge] startup reindex rebuilt %d document(s)", n)
+		}
+	}()
 	for _, o := range opts {
 		o(s)
 	}
@@ -788,6 +828,8 @@ func (s *Server) Handler() http.Handler {
 
 	mux.HandleFunc("GET /api/tasks", s.listTasks)
 	mux.HandleFunc("POST /api/tasks", s.createTask)
+	mux.HandleFunc("POST /api/tasks/egress-test", s.egressTest) // RedDragon 2F: egress route probe
+	mux.HandleFunc("PUT /api/tasks/{id}/egress", s.setTaskEgress)
 	mux.HandleFunc("GET /api/skill-gaps", s.skillGaps)
 	mux.HandleFunc("GET /api/task-categories", s.pgListTaskCategories)
 	mux.HandleFunc("POST /api/task-categories", s.pgCreateTaskCategory)
@@ -894,6 +936,43 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/exploration/findings/bulk-status", s.bulkPatchFindingStatus)
 	mux.HandleFunc("POST /api/exploration/findings/bulk-report-state", s.bulkPatchFindingReportState)
 	mux.HandleFunc("DELETE /api/exploration/findings/{id}", s.deleteFinding)
+	// RedDragon RBAC + audit (Phase 2G)
+	mux.HandleFunc("GET /api/rbac/me", s.rbacMe)
+	mux.HandleFunc("GET /api/rbac/metadata", s.rbacMetadata)
+	mux.HandleFunc("GET /api/rbac/users", s.rbacUsersList)
+	mux.HandleFunc("POST /api/rbac/users", s.rbacUserCreate)
+	mux.HandleFunc("PUT /api/rbac/users/{id}", s.rbacUserUpdate)
+	mux.HandleFunc("PUT /api/rbac/users/{id}/password", s.rbacUserPassword)
+	mux.HandleFunc("DELETE /api/rbac/users/{id}", s.rbacUserDelete)
+	mux.HandleFunc("GET /api/rbac/roles", s.rbacRolesList)
+	mux.HandleFunc("POST /api/rbac/roles", s.rbacRoleSave)
+	mux.HandleFunc("PUT /api/rbac/roles/{id}", s.rbacRoleSave)
+	mux.HandleFunc("DELETE /api/rbac/roles/{id}", s.rbacRoleDelete)
+	mux.HandleFunc("GET /api/audit-logs", s.auditLogs) // platform audit trail (distinct from the per-task guard /api/audit)
+	// RedDragon knowledge base (Phase 2D)
+	mux.HandleFunc("GET /api/knowledge", s.listKnowledge)
+	mux.HandleFunc("POST /api/knowledge", s.createKnowledge)
+	mux.HandleFunc("POST /api/knowledge/upload", s.uploadKnowledge)
+	mux.HandleFunc("GET /api/knowledge/categories", s.knowledgeCategories)
+	mux.HandleFunc("POST /api/knowledge/search", s.searchKnowledge)
+	mux.HandleFunc("GET /api/knowledge/logs", s.knowledgeLogs)
+	mux.HandleFunc("GET /api/knowledge/config", s.getKnowledgeConfig)
+	mux.HandleFunc("PUT /api/knowledge/config", s.saveKnowledgeConfig)
+	mux.HandleFunc("POST /api/knowledge/config/test", s.testKnowledgeEmbedder)
+	mux.HandleFunc("POST /api/knowledge/reindex", s.reindexKnowledge)
+	mux.HandleFunc("GET /api/knowledge/{id}", s.getKnowledge)
+	mux.HandleFunc("PUT /api/knowledge/{id}", s.updateKnowledge)
+	mux.HandleFunc("DELETE /api/knowledge/{id}", s.deleteKnowledge)
+	// RedDragon finding enrichment + evidence screenshots (Phase 2B/2C)
+	mux.HandleFunc("GET /api/exploration/findings/{id}/enrichment", s.findingEnrichmentGet)
+	mux.HandleFunc("PATCH /api/exploration/findings/{id}/enrichment", s.findingEnrichmentPatch)
+	mux.HandleFunc("POST /api/exploration/findings/{id}/enrich", s.findingEnrich)
+	mux.HandleFunc("GET /api/exploration/findings/{id}/enrich/status", s.findingEnrichStatus)
+	mux.HandleFunc("POST /api/exploration/findings/{id}/evidence", s.uploadFindingEvidence)
+	mux.HandleFunc("GET /api/exploration/findings/{id}/evidence", s.listFindingEvidence)
+	mux.HandleFunc("PATCH /api/exploration/findings/{id}/evidence/{eid}", s.updateFindingEvidence)
+	mux.HandleFunc("DELETE /api/exploration/findings/{id}/evidence/{eid}", s.deleteFindingEvidence)
+	mux.HandleFunc("GET /api/exploration/findings/{id}/evidence/{file}", s.serveFindingEvidence)
 	mux.HandleFunc("GET /api/exploration/intents", s.intents)
 	mux.HandleFunc("GET /api/exploration/graph", s.explorationGraph)
 	mux.HandleFunc("GET /api/exploration/nodes", s.explorationNodes)
@@ -949,6 +1028,21 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/chat-bridges/{kind}/test", s.chatBridgeTest)
 	mux.HandleFunc("POST /api/settings/web-search/test", s.testWebSearch)
 	mux.HandleFunc("GET /api/report", s.getReport)
+	// RedDragon deliverable-report pipeline (docx/md) + report management
+	mux.HandleFunc("POST /api/report/generate", s.generateReport)
+	mux.HandleFunc("GET /api/report/status", s.reportStatus)
+	mux.HandleFunc("GET /api/report/download", s.downloadReport)
+	mux.HandleFunc("GET /api/report-settings", s.getReportSettings)
+	mux.HandleFunc("PUT /api/report-settings", s.putReportSettings)
+	mux.HandleFunc("POST /api/report-assets/logo", s.uploadReportLogo)
+	mux.HandleFunc("GET /api/report-assets/{file}", s.serveReportAsset)
+	mux.HandleFunc("GET /api/reports", s.listReports)
+	mux.HandleFunc("GET /api/reports/{id}/download", s.downloadReportByID)
+	mux.HandleFunc("DELETE /api/reports/{id}", s.deleteReportByID)
+	mux.HandleFunc("GET /api/report-templates", s.listReportTemplates)
+	mux.HandleFunc("POST /api/report-templates", s.createReportTemplate)
+	mux.HandleFunc("PUT /api/report-templates/{id}", s.updateReportTemplate)
+	mux.HandleFunc("DELETE /api/report-templates/{id}", s.deleteReportTemplate)
 	mux.HandleFunc("GET /api/chat/mentions", s.searchChatMentions)
 	mux.HandleFunc("POST /api/chat", s.chat)
 	mux.HandleFunc("POST /api/chat/upload", s.chatUpload) // upload method 1: files land in uploads/ under the conversation/task work dir
@@ -1119,11 +1213,12 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"ok": true})
 		return
 	}
-	out := map[string]any{"ok": true, "service": "artex", "version": BuildVersion}
+	out := map[string]any{"ok": true, "service": "reddragon", "version": BuildVersion}
 	// The web UI shows a banner on every page for a degraded isolation (isolation.go).
 	if s.isolation.Mode != "" {
 		out["isolation"] = s.isolation
 	}
+
 	// Opt-in only (ARTEX_UPDATE_CHECK); off, this returns "" without any request.
 	if latest := updates.newerVersion(r.Context(), time.Now(), BuildVersion); latest != "" {
 		out["latest_version"] = latest
@@ -1742,14 +1837,17 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 	// Retry params do [not] go into the connection test: the test has a 30s hard timeout, and stacking the configured retry counts/long intervals on top
 	// would only turn a perfectly usable endpoint into a "timeout failure". The test asks "does this endpoint work at all"; retry pacing
 	// is a runtime concern.
-	lat, reply, err := agent.TestConnection(r.Context(), cfg)
+	lat, reply, attempts, err := agent.TestConnectionDiagnostics(r.Context(), cfg)
 	if err != nil {
-		writeJSON(w, 200, map[string]any{"ok": false, "error": err.Error()})
+		// The raw per-HTTP-attempt diagnostics travel with the error: the UI can show
+		// exactly what the endpoint answered (status + body) instead of a single
+		// opaque failure message.
+		writeJSON(w, 200, map[string]any{"ok": false, "error": err.Error(), "attempts": attempts})
 		return
 	}
 	// Return the model's actual reply so a "passed" test has evidence: you can see it really spoke, not just an HTTP 200.
 	writeJSON(w, 200, map[string]any{
-		"ok": true, "latency_ms": lat.Milliseconds(), "model": cfg.Model, "reply": truncateReply(reply),
+		"ok": true, "latency_ms": lat.Milliseconds(), "model": cfg.Model, "reply": truncateReply(reply), "attempts": attempts,
 	})
 }
 
@@ -1791,6 +1889,7 @@ type createTaskReq struct {
 	TargetGate           *bool    `json:"target_gate,omitempty"`       // approval gate for asset targets, opt-in; omitted/null = off
 	SeedFirstIntent      *bool    `json:"seed_first_intent,omitempty"` // issue one seed intent at creation (content = description + goal) so a worker can start right away without waiting for the first planner round; omitted/null = default off, the standard plan-then-execute flow. Pass true explicitly to enable (for CTF tasks often solved in one work, this skips the pre-start planner round).
 	CoverageEnabled      *bool    `json:"coverage_enabled,omitempty"`  // asset coverage feature; omitted/null = default on (true). false = disables coverage calculation/display/auto-accumulated scope + hides add_task_scope/list_untested_assets. company links are unaffected.
+	Egress               string   `json:"egress,omitempty"`            // per-task egress override (RedDragon 2F): ""=global | "direct" | "proxy"
 	// InterceptRules: task-level asset interception/allow rules (entered at creation, stored in task_intercept_rules, never the global table).
 	InterceptRules []taskInterceptRuleReq `json:"intercept_rules,omitempty"`
 	// Credentials: test accounts declared at creation (#3). An empty password means
@@ -1863,6 +1962,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		SourceTaskIDs: sourceIDs, CompanyIDs: req.CompanyIDs, LLMProfileIDs: req.LLMProfileIDs,
 		TimeoutSeconds: req.TimeoutSeconds, PlanHeartbeatSeconds: req.PlanHeartbeatSeconds, PlanQuietMode: req.PlanQuietMode,
 		CoverageEnabled: req.CoverageEnabled,
+		Egress:          req.Egress,
 		InterceptRules:  interceptRules,
 		LLMRotate:       req.LLMRotate,
 		TargetGate:      req.TargetGate,
@@ -2701,6 +2801,13 @@ func (s *Server) patchFinding(w http.ResponseWriter, r *http.Request) {
 		if !notified && from != *body.Status {
 			log.Printf("[notify] status-change event not registered finding=%d %s→%s (status was updated)", id, from, *body.Status)
 		}
+		// Confirm-triggers-enrich (RedDragon Phase 2C): triaging a finding to
+		// "confirmed" kicks off a background AI enrichment when none exists yet, so
+		// the structured report prose is ready by the time the report is generated.
+		// Best-effort and async — triage never blocks on the LLM.
+		if *body.Status == db.FindingConfirmed && from != db.FindingConfirmed {
+			go s.maybeAutoEnrich(id, "")
+		}
 	}
 	if body.ReportState != nil {
 		if !db.ValidFindingReportState(*body.ReportState) {
@@ -2878,6 +2985,7 @@ func (s *Server) deleteFinding(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
+	s.sAudit(r, s.approver(r), "finding", "delete", "success", "deleted finding", map[string]any{"finding_id": id})
 	if n == 0 {
 		writeErr(w, 404, "finding not found")
 		return

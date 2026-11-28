@@ -1,0 +1,22 @@
+RedDragon — provenance and attribution
+======================================
+
+RedDragon is built on two AGPL-3.0 projects:
+
+1. ARTEX — the primary architectural foundation (current base: v0.7.0).
+   https://github.com/BaaRai/ARTEX
+   Copyright (c) Autumn-27 and ARTEX contributors.
+
+2. AntiFox — source of selectively integrated improvements (DOCX reporting
+   pipeline, RAG knowledge base, per-task egress, RBAC/audit, methodology
+   skills). AntiFox is a fork of ARTEX v0.1.1; its README's origin statement
+   and thanks to upstream are preserved here.
+   https://github.com/AntiFox-AI/antifox
+
+Both projects are licensed under the GNU Affero General Public License
+v3.0 (see LICENSE). RedDragon is a derivative work of both and is
+distributed under AGPL-3.0 with full source availability, per the license.
+
+Third-party assets embedded in the binary keep their own licenses; see
+knowledge/NOTICE and knowledge/licenses/ for the taxonomy pack sources
+(MITRE ATT&CK, OWASP WSTG, MITRE CWE).

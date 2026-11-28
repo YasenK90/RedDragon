@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/knowledge"
 )
 
 // FindingRecorder is injected by the host; agents never synthesize or copy
@@ -20,7 +21,9 @@ type TrafficCaptureChecker interface {
 	TrafficExists(ctx context.Context, trafficID string) (bool, error)
 }
 
-func (t *ToolSet) SetFindingRecorder(r FindingRecorder)   { t.findingRecorder = r }
-func (w *Worker) SetFindingRecorder(r FindingRecorder)    { w.findingRecorder = r }
-func (p *Planner) SetFindingRecorder(r FindingRecorder)   { p.findingRecorder = r }
-func (m *MainAgent) SetFindingRecorder(r FindingRecorder) { m.findingRecorder = r }
+func (t *ToolSet) SetFindingRecorder(r FindingRecorder)    { t.findingRecorder = r }
+func (w *Worker) SetFindingRecorder(r FindingRecorder)     { w.findingRecorder = r }
+func (w *Worker) SetKnowledgeStore(kb *knowledge.Service)  { w.kb = kb }
+func (p *Planner) SetFindingRecorder(r FindingRecorder)    { p.findingRecorder = r }
+func (p *Planner) SetKnowledgeStore(kb *knowledge.Service) { p.kb = kb }
+func (m *MainAgent) SetFindingRecorder(r FindingRecorder)  { m.findingRecorder = r }

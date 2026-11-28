@@ -280,3 +280,74 @@ WHERE key=$1 AND system AND NOT(COALESCE(schema->'properties','{}'::jsonb) ? $2)
 		return
 	}
 }
+
+// seedFindingReproductionSchema adds the optional structured `reproduction`
+// property to the report_finding schema of existing databases (RedDragon
+// Phase 2B; SeedTool is first-insert only). Same idempotency rules as
+// seedFindingEvidenceSchema: added only when the stored schema lacks it, user
+// edits preserved.
+func (s *Server) seedFindingReproductionSchema() {
+	for _, seed := range agent.BuiltinToolSeeds() {
+		if seed.Key != "report_finding" {
+			continue
+		}
+		raw, err := json.Marshal(seed.Schema)
+		if err != nil {
+			log.Printf("[reproduction] report_finding schema: %v", err)
+			return
+		}
+		var obj map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &obj); err != nil {
+			return
+		}
+		var properties map[string]json.RawMessage
+		if err := json.Unmarshal(obj["properties"], &properties); err != nil {
+			return
+		}
+		if len(properties["reproduction"]) == 0 {
+			return
+		}
+		// Repair pass: the first shipped reproduction schema double-wrapped the
+		// obj() wrapper under "properties" (a stray nested {"type":"object"} that
+		// strict gateways reject with a generic parameter error). The check runs
+		// against the STORED copy (the builtin here is already fixed); when the
+		// stored copy carries the artifact it is REPLACED with the corrected
+		// builtin, and a corrected or user-edited shape is left untouched.
+		var storedRepro struct {
+			Properties map[string]json.RawMessage `json:"properties"`
+		}
+		broken := false
+		var storedRaw []byte
+		if err := d_scanStoredReproduction(s.m.pg, &storedRaw); err == nil && len(storedRaw) > 0 {
+			if json.Unmarshal(storedRaw, &storedRepro) == nil {
+				if _, hasStray := storedRepro.Properties["properties"]; hasStray {
+					broken = true
+				}
+				if _, hasStrayType := storedRepro.Properties["type"]; hasStrayType {
+					broken = true
+				}
+			}
+		}
+		if broken {
+			if _, err := s.m.pg.Exec(`UPDATE tools SET schema=jsonb_set(schema,ARRAY['properties','reproduction'],$2::jsonb,true),updated_at=now()
+WHERE key=$1 AND system`, "report_finding", string(properties["reproduction"])); err != nil {
+				log.Printf("[reproduction] repair report_finding: %v", err)
+			} else {
+				log.Printf("[reproduction] repaired the double-wrapped reproduction schema on report_finding")
+			}
+			return
+		}
+		if _, err := s.m.pg.Exec(`UPDATE tools SET schema=jsonb_set(schema,ARRAY['properties','reproduction'],$2::jsonb,true),updated_at=now()
+WHERE key=$1 AND system AND NOT(COALESCE(schema->'properties','{}'::jsonb) ? 'reproduction')`, "report_finding", string(properties["reproduction"])); err != nil {
+			log.Printf("[reproduction] upgrade report_finding: %v", err)
+		}
+		return
+	}
+}
+
+// d_scanStoredReproduction fetches the STORED reproduction property schema of
+// the report_finding tool row (nil/empty when the row or property is absent).
+func d_scanStoredReproduction(pg *db.DB, out *[]byte) error {
+	return pg.QueryRow(`SELECT COALESCE(schema->'properties'->'reproduction'::text, 'null'::jsonb)::text
+FROM tools WHERE key='report_finding' AND system`).Scan(out)
+}

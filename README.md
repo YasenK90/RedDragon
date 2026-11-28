@@ -1,20 +1,22 @@
 <div align="center">
 
-<img src="web/public/logo.svg" width="84" alt="ARTEX logo" />
+<img src="web/public/logo.png" width="84" alt="RedDragon logo" />
 
-# ARTEX
+# RedDragon
 
-**Autonomous penetration testing that keeps its receipts.**
+**Autonomous AI penetration testing that keeps its receipts — and delivers the report.**
 
+Built on [ARTEX](https://github.com/BaaRai/ARTEX) v0.7.0 (by Autumn-27, AGPL-3.0) with select improvements
+integrated from [AntiFox](https://github.com/AntiFox-AI/antifox) (AGPL-3.0 fork of ARTEX v0.1.1;
+its AGPL provenance and thanks to upstream are preserved here).
 
-Self-hosted multi-agent offensive security. A planner explores, workers run real tools,
-and every finding stays bound to the assets and HTTP traffic that prove it.
+Self-hosted multi-agent offensive security: a planner explores, workers run real tools, every
+finding stays bound to the assets and HTTP traffic that prove it — and deliverable DOCX reports,
+structured exploitation records, finding enrichment, a pgvector knowledge base and hardened
+multi-provider LLM support come out of the box.
 
-[![Release](https://img.shields.io/github/v/release/BaaRai/ARTEX?label=release&color=6b34db)](https://github.com/BaaRai/ARTEX/releases)
-[![License](https://img.shields.io/github/license/BaaRai/ARTEX?color=6b34db)](LICENSE)
-[![CI](https://github.com/BaaRai/ARTEX/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/BaaRai/ARTEX/actions/workflows/ci.yml)
-[![Go](https://img.shields.io/github/go-mod/go-version/BaaRai/ARTEX?color=6b34db)](go.mod)
-[![Discord](https://img.shields.io/badge/Discord-join%20the%20server-5865F2?logo=discord&logoColor=white)](https://discord.gg/VKyvMTcgXh)
+[![License](https://img.shields.io/github/license/YasenK90/RedDragon?color=6b34db)](LICENSE)
+[![Go](https://img.shields.io/github/go-mod/go-version/YasenK90/RedDragon?color=6b34db)](go.mod)
 
 [Quick start](#quick-start) · [Screenshots](#screenshots) · [How it works](#how-it-works) · [Install](#installation) · [Configuration](#configuration) · [Security](SECURITY.md)
 
@@ -24,7 +26,7 @@ and every finding stays bound to the assets and HTTP traffic that prove it.
 
 ---
 
-ARTEX is a self-hosted, LLM-driven penetration testing platform. It is not a chat wrapper around
+RedDragon is a self-hosted, LLM-driven penetration testing platform. It is not a chat wrapper around
 a scanner: a planner splits a goal into intents, workers execute them with real tools, and the
 results are written back into **two linked graphs**: one for what you know about the target, one
 for how the test is progressing. Every finding can carry the captured request and response that
@@ -36,8 +38,18 @@ justify it, and every autonomous action passes through scope rules, approval gat
   exploration graph says *what was tried, what it produced, and why*. Anchors link the two.
 - **Findings with evidence.** A recording MITM proxy and a browser extension capture real traffic;
   findings, evidence quotes and retests are tied to the exact request/response.
+- **Deliverable reporting.** Evidence-backed DOCX reports (TOC, page numbers, CVSS chapter,
+  per-step screenshots, 3 locales) assembled from the worker's verbatim reproduction records —
+  never AI-reconstructed PoCs.
+- **Task-aware knowledge base.** Global security knowledge + per-task material with pgvector
+  semantic search (keyword fallback), retrieval audit logs and strict task separation.
+- **Reliable provider support.** Provider-aware model discovery that tolerates gateways without a
+  model-list route (no more "No route for GET /models"), per-step connection diagnostics,
+  failover chains, session headers for sticky-routing gateways.
 - **Autonomy with brakes.** Human-in-the-loop approvals, argv-prefix rules, scope/deny gates,
   token and turn budgets, a target noise governor, and prompt-injection framing on tool output.
+- **Multi-user optional.** The legacy single-admin login is untouched; named accounts with
+  server-side RBAC enforcement and a platform audit trail are available when needed.
 - **Self-hosted and model-agnostic.** One Go binary with the Next.js UI embedded, PostgreSQL,
   your own Anthropic/OpenAI-compatible endpoint, or a local Ollama.
 
@@ -45,9 +57,16 @@ justify it, and every autonomous action passes through scope rules, approval gat
 
 ## Quick start
 
+> **RedDragon note:** releases are built by this repository's `release` workflow on `v*` tags.
+> RedDragon builds from this repository: `NEXT_EXPORT=1 (cd web && npx next build)` once, then
+> `go build -tags embedui -o artex ./cmd/artex` (the binary keeps the `artex` name so existing
+> start scripts keep working). Docker users: `docker compose up -d` (the compose file uses
+> the pgvector-enabled Postgres image for the knowledge base, and the image installs
+> python-docx for DOCX reports).
+
 ```bash
-git clone https://github.com/BaaRai/ARTEX.git
-cd ARTEX
+git clone https://github.com/YasenK90/RedDragon.git
+cd RedDragon
 cp .env.example .env            # set POSTGRES_PASSWORD (and optionally an LLM key)
 docker compose up -d --build    # builds from this checkout, starts PostgreSQL
 ```
@@ -60,9 +79,10 @@ docker compose logs artex | grep "Setup token"
 ```
 
 > Multi-arch release images (`linux/amd64`, `linux/arm64`) are published to GitHub Container
-> Registry at `ghcr.io/baarai/artex` from the next tagged release; v0.7.0 predates the publish
-> step. For pulling the prebuilt image and all other installation paths (script, binaries,
-> source, release archives), see [Installation](#installation).
+> Registry at `ghcr.io/yasenk90/reddragon` on each tagged release, with tags `:latest`,
+> `:v<version>` and `:<version>` (`v1.0.0` is the first). For pulling the prebuilt image and
+> all other installation paths (script, binaries, source, release archives), see
+> [Installation](#installation).
 
 ---
 
@@ -128,7 +148,7 @@ the ordered `llm_profile_ids`. Omitting `llm_rotate` on an update preserves its 
 
 ### Dual-graph architecture: exploration graph + asset graph
 
-ARTEX separates *what the goals are* from *how far testing has progressed* into two independent
+RedDragon separates *what the goals are* from *how far testing has progressed* into two independent
 graphs linked by anchors:
 
 - **Asset graph (shared across tasks).** One source of truth for `root_domain / subdomain / ip /
@@ -227,7 +247,7 @@ worker remains confined to the intent it claimed.
   <summary>Using the traffic capture extension</summary>
 
   - Load the unpacked extension from `extension/` (Chrome/Edge: Developer Mode → Load unpacked);
-  - In the popup, set your ARTEX URL and token, then press **Start capture** on the tab you are
+  - In the popup, set your RedDragon URL and token, then press **Start capture** on the tab you are
     browsing;
   - Use the site normally; text requests/responses are batched to `POST /api/traffic/ingest`
     (authenticated). Binary bodies (images, fonts) are skipped, bodies are truncated at 256 KiB,
@@ -267,7 +287,7 @@ worker remains confined to the intent it claimed.
   the wrap-up reserve only has that reserve left, so the revived run wraps up instead of starting
   another worker. The per-worker cost estimate starts again from the defaults (50,000 tokens and
   10 turns) until a worker finishes in this process.
-- **Noise governor**: `ARTEX_NOISE_PROFILE=quiet|balanced|aggressive` paces requests ARTEX sends to
+- **Noise governor**: `ARTEX_NOISE_PROFILE=quiet|balanced|aggressive` paces requests RedDragon sends to
   targets (per-host rate, burst, in-flight limit, jitter, backoff on 429/503, short GET caching).
   With a profile set, agents also receive low-and-slow flags for the installed scanners.
 - **Untrusted-output boundary (on by default)**: tool results are framed between nonce-tagged
@@ -313,14 +333,19 @@ worker remains confined to the intent it claimed.
 
 ## Installation
 
+> **Prebuilt images and binaries are published on each tagged release.** The
+> `ghcr.io/yasenk90/reddragon` image is public and multi-arch (`linux/amd64`, `linux/arm64`),
+> tagged `:latest`, `:v<version>` and `:<version>`; `v1.0.0` is the first published release.
+> The checkout build (Option 1 or 2) and building from source (Option 4) remain available.
+
 > Requires **PostgreSQL**; exploration requires an **LLM** (`ANTHROPIC_API_KEY` or
 > `OPENAI_API_KEY`, also configurable in the UI).
 
 ### Option 1: one-click install script (recommended)
 
 ```bash
-git clone https://github.com/BaaRai/ARTEX.git
-cd ARTEX
+git clone https://github.com/YasenK90/RedDragon.git
+cd RedDragon
 ./install.sh
 ```
 
@@ -332,7 +357,7 @@ Open **http://localhost:8787**; `/setup` asks for the one-time setup token print
 (`docker compose logs artex | grep "Setup token"`).
 
 The UI listens on `127.0.0.1` by default. To reach it from another machine (or from Windows when
-ARTEX runs inside WSL), set `ARTEX_BIND_ADDR=0.0.0.0` in `.env` (the setup token still protects the
+RedDragon runs inside WSL), set `ARTEX_BIND_ADDR=0.0.0.0` in `.env` (the setup token still protects the
 first-run claim), or keep loopback and use a reverse proxy or SSH tunnel.
 
 ### Option 2: Docker (Compose checkout build or prebuilt GHCR image)
@@ -340,8 +365,8 @@ first-run claim), or keep loopback and use a reverse proxy or SSH tunnel.
 Build from a checkout with Docker Compose:
 
 ```bash
-git clone https://github.com/BaaRai/ARTEX.git
-cd ARTEX
+git clone https://github.com/YasenK90/RedDragon.git
+cd RedDragon
 cp .env.example .env            # set POSTGRES_PASSWORD, optionally ANTHROPIC_API_KEY
 docker compose up -d --build
 # → http://localhost:8787
@@ -355,13 +380,11 @@ get.docker.com include it; distro packages and Homebrew's docker CLI (Colima) ma
 
 The release workflow publishes a multi-arch image (`linux/amd64`, `linux/arm64`) to GitHub
 Container Registry on each `v*` tag, with tags `:latest`, `:v<version>`, and `:<version>`.
-v0.7.0 predates that step, so there is no `artex` package yet: until the next tagged release,
-use the checkout build above, and `docker-compose.ghcr.yml` and the `docker pull` below will
-fail with `denied`. GHCR packages start private; after the first publish the package visibility
-must be set to Public, and the release workflow verifies that the image pulls anonymously and
-fails the job otherwise.
+The package is public: `v1.0.0` is the first published release, so the `docker pull` below
+and `docker-compose.ghcr.yml` work without authentication. The release workflow verifies that
+the image pulls anonymously and fails the job otherwise.
 
-Once the image is published, the standalone container requires an existing PostgreSQL database
+The standalone container requires an existing PostgreSQL database
 reachable from the container.
 Set the `ARTEX_PG_*` variables below. The example uses Docker Desktop's
 `host.docker.internal` to reach PostgreSQL on the host. On native Linux Docker Engine, add
@@ -369,7 +392,7 @@ Set the `ARTEX_PG_*` variables below. The example uses Docker Desktop's
 the reachable hostname of your database server.
 
 ```bash
-docker pull ghcr.io/baarai/artex:latest
+docker pull ghcr.io/yasenk90/reddragon:latest
 
 mkdir -p data keys
 docker run -d --name artex \
@@ -385,11 +408,11 @@ docker run -d --name artex \
   -e ARTEX_JWT_KEY_DIR=/app/keys \
   -v "$PWD/data:/app/data" \
   -v "$PWD/keys:/app/keys" \
-  ghcr.io/baarai/artex:latest
+  ghcr.io/yasenk90/reddragon:latest
 # → http://localhost:8787  (docker logs artex | grep "Setup token")
 ```
 
-In `docker-compose.yml` and `docker-compose.ghcr.yml`, `POSTGRES_PASSWORD` is passed to ARTEX as
+In `docker-compose.yml` and `docker-compose.ghcr.yml`, `POSTGRES_PASSWORD` is passed to RedDragon as
 its own variable. The server percent-encodes it into the connection URL, so a password may contain
 `/`, `?`, `%`, `@`, `:` or spaces. In `.env`, quote a value that contains `#`, and write `$$` for a
 literal `$`. The `ARTEX_PG_*` variables take the password raw; quote it in a shell.
@@ -401,14 +424,13 @@ built-in skills are used.
 
 #### Compose stack from the prebuilt image
 
-`docker-compose.ghcr.yml` runs the same ARTEX + PostgreSQL stack from the released image, with no
-checkout build. The image is not published yet: v0.7.0 predates the GHCR publish step, so use the
-checkout build above until the next tagged release. Once the first image is published, download
-the file and `.env.example` once:
+`docker-compose.ghcr.yml` runs the same RedDragon + PostgreSQL stack from the released image, with no
+checkout build. The image is published from `v1.0.0` onward (`:latest`, `:v<version>`,
+`:<version>`). Download the file and `.env.example` once:
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/BaaRai/ARTEX/main/docker-compose.ghcr.yml
-curl -fsSLO https://raw.githubusercontent.com/BaaRai/ARTEX/main/.env.example
+curl -fsSLO https://raw.githubusercontent.com/YasenK90/RedDragon/main/docker-compose.ghcr.yml
+curl -fsSLO https://raw.githubusercontent.com/YasenK90/RedDragon/main/.env.example
 cp .env.example .env            # set POSTGRES_PASSWORD, optionally an LLM key
 docker compose -f docker-compose.ghcr.yml pull
 docker compose -f docker-compose.ghcr.yml up -d
@@ -422,7 +444,7 @@ docker compose -f docker-compose.ghcr.yml pull
 docker compose -f docker-compose.ghcr.yml up -d
 ```
 
-Pin a version with `ARTEX_IMAGE_TAG=v0.7.1` in `.env` (or `0.7.1`); unset uses `latest`. To use
+Pin a version with `ARTEX_IMAGE_TAG=v1.0.0` in `.env` (or `1.0.0`); unset uses `latest`. To use
 custom skills, copy them into a host directory and add `- ./skills:/app/skills` to the `artex`
 volumes, which overrides the built-in `/app/skills`.
 
@@ -432,7 +454,7 @@ Legacy SSE servers usually establish the event stream with `GET /sse` and receiv
 
 ### Option 3: prebuilt binaries (Releases)
 
-Download the zip for your platform from [Releases](https://github.com/BaaRai/ARTEX/releases). It
+Download the zip for your platform from [Releases](https://github.com/YasenK90/RedDragon/releases). It
 contains `artex`, `start.sh` (`start.bat` on Windows), `skills/` and `config.example.json`:
 
 ```bash
@@ -452,7 +474,7 @@ neither.
 
 ```bash
 sha256sum -c SHA256SUMS                           # add --ignore-missing if you downloaded only some zips
-gh attestation verify <zip> --repo BaaRai/ARTEX   # built by this repository's release workflow
+gh attestation verify <zip> --repo YasenK90/RedDragon   # built by this repository's release workflow
 ```
 
 ### Option 4: build the single binary from source
@@ -506,9 +528,21 @@ runtime supports it.
 `ARTEX_LLM_BASE_URL`, `ARTEX_LLM_PROXY`.
 
 **Base URL gotcha**: for the Anthropic format, enter the host **without** `/v1` (for example
-`https://api.anthropic.com`); ARTEX appends `/v1/messages`. OpenAI-format providers append
+`https://api.anthropic.com`); RedDragon appends `/v1/messages`. OpenAI-format providers append
 `/chat/completions` (or `/responses` for `openai-responses`), so their base **does** end in `/v1`
-(for example `https://api.openai.com/v1`).
+(for example `https://api.openai.com/v1`). A pasted full endpoint URL is tolerated (the endpoint
+suffix is stripped). If you paste a bare gateway host (`https://gw.example.com`) for an OpenAI-format
+provider, model discovery tries `/v1/models` first and the literal `/models` second — but chat
+completions follow the convention, so prefer the `/v1` form.
+
+**Model discovery is optional**: the refresh button next to the model field probes the provider's
+model-list endpoint(s) and caches a successful list for 10 minutes (refresh bypasses the cache). A
+provider that has no model-list route at all is reported as *unavailable* with a hint to enter the
+model id manually — never as a hard failure: a configured model works without discovery, and
+application startup never calls the model-list endpoint. Failures are diagnosed per step: the
+response carries every attempted URL with its HTTP status, and the connection test returns the raw
+per-attempt wire diagnostics (status + response body) so an auth rejection (401/403), a wrong path
+(404) and an unreachable host are visibly different.
 
 **OpenAI-compatible gateways**: any provider that serves an OpenAI-style
 `/v1/chat/completions` endpoint works through the **OpenAI** format — no dedicated format
@@ -523,7 +557,7 @@ exposes the Bedrock `InvokeModel` and `InvokeModelWithResponseStream` paths and 
 bearer-token authentication. Enter the gateway's base URL (for example,
 `https://gateway.example.com/bedrock`), the full Bedrock model ID, and the token
 in **Bearer token**. If required, enter static headers as one `Name: Value` per line
-in **Custom gateway headers**. ARTEX adds `/model/{model}/invoke` (or
+in **Custom gateway headers**. RedDragon adds `/model/{model}/invoke` (or
 `/invoke-with-response-stream`), sends `anthropic_version: bedrock-2023-05-31`,
 and decodes Bedrock's binary event stream. Enter the model ID manually; this
 gateway format does not have a model-list operation. The token and custom header
@@ -549,7 +583,7 @@ agent are framed between nonce-tagged markers so the model treats them as data, 
 Unset or empty, the boundary is on; set `ARTEX_UNTRUSTED_BOUNDARY=0` (or `false` / `off` / `no`) to
 disable it. Cost: about 154 bytes per tool result plus one system note.
 
-**Noise profile (off by default)**: `ARTEX_NOISE_PROFILE` paces the requests ARTEX sends to targets
+**Noise profile (off by default)**: `ARTEX_NOISE_PROFILE` paces the requests RedDragon sends to targets
 (WebFetch, HTTP custom tools, the enrich probe). Unset or `off` keeps today's behaviour: no limit,
 no cache. `quiet` = 2 req/s per host (burst 4, 1 in flight), `balanced` = 5 req/s (burst 10, 2 in
 flight), `aggressive` = 20 req/s (burst 40, 4 in flight). A profile adds jitter, backs off on
@@ -558,7 +592,7 @@ in-flight GETs and caches them briefly (60/30/10 s; never POST/PUT/PATCH/DELETE)
 per-host noise line each minute. `ARTEX_TARGET_USER_AGENT` sets a User-Agent on target requests
 that carry none. With traffic capture on, Bash commands that use the proxy (curl, wget,
 python-requests) are paced too, per host by the same rate and jitter, and counted in the same
-per-host lines. The in-flight caps, retries and cache apply only to ARTEX's own requests. This is
+per-host lines. The in-flight caps, retries and cache apply only to RedDragon's own requests. This is
 best effort, not a security boundary. Raw scanners such as nmap are not paced, and neither is a
 command that bypasses the proxy (`--noproxy`, a removed proxy variable). With capture off,
 nothing launched from Bash is paced. The low-and-slow prompt block supplies the rate flags in
@@ -566,7 +600,7 @@ every case.
 The **Target noise** card in System settings sets the profile at runtime (no restart) and shows the
 per-host counters; once saved, that setting takes precedence over `ARTEX_NOISE_PROFILE`.
 
-**Scanner User-Agent (opt-in per task)** adds a stable ARTEX User-Agent to supported
+**Scanner User-Agent (opt-in per task)** adds a stable RedDragon User-Agent to supported
 target requests so defenders can correlate them with an approved assessment. See the
 [configuration and WAF triage guide](docs/scanner-user-agent.md).
 
@@ -596,7 +630,7 @@ recording proxy).
 
 ### External PostgreSQL
 
-ARTEX already supports an external PostgreSQL 16+ instance — the `postgres` service in
+RedDragon already supports an external PostgreSQL 16+ instance — the `postgres` service in
 `docker-compose.yml` is only the bundled default. Because the database is startup configuration and
 the system's single source of truth, there is no runtime database switcher in the UI: change the
 environment variables and restart the server to point at another instance.
@@ -608,7 +642,7 @@ Configure the connection with either a full connection string or individual part
   precedence over the `ARTEX_PG_*` variables and you are responsible for percent-encoding any
   URL-special characters in the username or password.
 - **`ARTEX_PG_*` parts** (recommended when passwords contain `/`, `?`, `%`, `@`, `:`, or spaces —
-  ARTEX percent-encodes the user and password and removes `ARTEX_PG_PASSWORD` from the environment
+  RedDragon percent-encodes the user and password and removes `ARTEX_PG_PASSWORD` from the environment
   at startup):
   - `ARTEX_PG_HOST` — PostgreSQL host
   - `ARTEX_PG_PORT` — PostgreSQL port (default `5432`)
@@ -619,14 +653,14 @@ Configure the connection with either a full connection string or individual part
 
 #### Compose without the bundled `postgres` service
 
-To run ARTEX against an external PostgreSQL server with Docker Compose, remove the `postgres`
+To run RedDragon against an external PostgreSQL server with Docker Compose, remove the `postgres`
 service, the `depends_on` block, and the `pgdata` volume from `docker-compose.yml`, and point
 `artex` at your database:
 
 ```yaml
 services:
   artex:
-    image: ghcr.io/baarai/artex:latest
+    image: ghcr.io/yasenk90/reddragon:latest
     security_opt:
       - "no-new-privileges:true"
     environment:
@@ -709,17 +743,17 @@ server {
 proxy every request comes from the proxy's address, so without further setup all users share one
 budget and an attacker who fails 10 logins blocks everyone, admin included, for up to 15 minutes.
 Keep the `X-Forwarded-For` line and set `ARTEX_TRUSTED_PROXIES` (comma-separated CIDRs, empty by
-default) to the address ARTEX sees the proxy connect from:
+default) to the address RedDragon sees the proxy connect from:
 
-- **nginx and ARTEX both on the host** (binary, `./start.sh`): the peer is `127.0.0.1`; start ARTEX
+- **nginx and RedDragon both on the host** (binary, `./start.sh`): the peer is `127.0.0.1`; start RedDragon
   with `ARTEX_TRUSTED_PROXIES=127.0.0.1/32`.
-- **nginx on the host, ARTEX in Docker** (`docker-compose.yml`): the connection reaches the
+- **nginx on the host, RedDragon in Docker** (`docker-compose.yml`): the connection reaches the
   container from the Docker bridge gateway (a `172.x` address), not from `127.0.0.1`. Find it with
   `docker network inspect artex_default --format '{{(index .IPAM.Config 0).Gateway}}'` (the network
   is `<project directory>_default`), put `ARTEX_TRUSTED_PROXIES=<gateway>/32` in `.env`, then
   `docker compose up -d`.
 
-For a peer in that list, ARTEX reads `X-Forwarded-For` from the right and takes the first address
+For a peer in that list, RedDragon reads `X-Forwarded-For` from the right and takes the first address
 that is not a trusted proxy; from any other peer the header is ignored. Trust only proxies you run:
 a trusted peer can claim any client address.
 
@@ -753,7 +787,7 @@ expected and should stay enabled while troubleshooting.
 - **Output shows `[]`.** This is the recorded result body. Check the row's success or failure
   indicator and its input separately before drawing conclusions about what ran.
 
-For a recurring problem, share the ARTEX version or commit, the model and version, and a sanitized
+For a recurring problem, share the RedDragon version or commit, the model and version, and a sanitized
 excerpt of the affected input and result. Remove credentials, target data, and other sensitive
 content before sharing.
 
@@ -781,49 +815,34 @@ capture-proxy rewrite rules) are
 encrypted in the database with the key in `keys/secret.key` (generated at first start, mode 0600,
 next to `jwt.key`). **A database backup without that key cannot restore those secrets**: back up
 `keys/` with the dump, separately. Deployments without a persistent disk set
-`ARTEX_SECRET_KEY` (32 bytes, base64 or hex, e.g. `openssl rand -base64 32`). ARTEX refuses to start
+`ARTEX_SECRET_KEY` (32 bytes, base64 or hex, e.g. `openssl rand -base64 32`). RedDragon refuses to start
 when the database holds encrypted secrets and no key is available.
 
 Daily cron example (03:20, operator crontab):
 
 ```
-20 3 * * * cd /path/to/ARTEX && scripts/backup.sh --with-data >> backups/backup.log 2>&1
+20 3 * * * cd /path/to/RedDragon && scripts/backup.sh --with-data >> backups/backup.log 2>&1
 ```
 
 ### Updating and upgrading
 
 > Upgrading swaps the program and never touches data: the Postgres volume `pgdata`, `./data`
 > (traffic index, task files, transcripts), `./keys` (`jwt.key`, `secret.key`) and `./skills` are
-> preserved. **No manual database step is needed**: on every start ARTEX applies its embedded
+> preserved. **No manual database step is needed**: on every start RedDragon applies its embedded
 > `schema.sql` baseline, then any pending numbered migration from `db/migrations/`, in order, each
 > in its own transaction. Restarting the new binary is the upgrade. Back up `./data`, `keys/` and
 > the database before upgrading.
 
-**Update banner (opt-in, off by default)**: start ARTEX with `ARTEX_UPDATE_CHECK=1` to ask the
+**Update banner (opt-in, off by default)**: start RedDragon with `ARTEX_UPDATE_CHECK=1` to ask the
 public GitHub releases API for the latest tag, at most once per 24 hours (cached in memory; a
 failed check is not retried within that window). When the release is newer, the web UI shows a
 dismissible strip linking to Releases. The request sends only `User-Agent: artex-update-check`.
-Unset, ARTEX makes no update request and shows no banner.
-
-#### Upgrading from a clone made before 2026-10-23
-
-The repository history was rewritten that day to drop a personal email address from the commit
-metadata. A clone made before then cannot fast-forward, and `./update.sh` now stops instead of
-silently rebuilding stale code. Recover once, then upgrade normally:
-
-```bash
-git stash                 # only if you have local changes
-git fetch origin
-git reset --hard origin/main
-git stash pop             # only if you stashed
-```
-
-Your data is unaffected: `./data`, the `pgdata` volume and `./skills` are not part of git history.
+Unset, RedDragon makes no update request and shows no banner.
 
 #### Option 1: one-click update script
 
 ```bash
-cd ARTEX
+cd RedDragon
 ./update.sh
 ```
 
@@ -834,15 +853,15 @@ recompile `./artex`; restart the process for it to take effect).
 #### Option 2: Docker (Compose or GHCR image)
 
 ```bash
-cd ARTEX
+cd RedDragon
 git pull
 docker compose build artex
 docker compose up -d artex
 docker image prune -f            # optional
 ```
 
-If running the prebuilt `ghcr.io/baarai/artex` container directly, pull the new tag (`docker pull
-ghcr.io/baarai/artex:latest` or a pinned `:v<version>`) and recreate the container with the same
+If running the prebuilt `ghcr.io/yasenk90/reddragon` container directly, pull the new tag (`docker pull
+ghcr.io/yasenk90/reddragon:latest` or a pinned `:v<version>`) and recreate the container with the same
 `/app/data` and `/app/keys` mounts. If you run the prebuilt Compose stack, the update is:
 
 ```bash
@@ -889,7 +908,7 @@ CGO_ENABLED=0 go build -tags embedui -o artex ./cmd/artex
 
 ## Architecture
 
-ARTEX is an **LLM multi-agent-driven autonomous penetration testing system**: a Go monolithic
+RedDragon is an **LLM multi-agent-driven autonomous penetration testing system**: a Go monolithic
 backend (with the Next.js UI embedded) + PostgreSQL. Agent capabilities come from the
 [`norma`](https://github.com/Autumn-27/norma) SDK (`agentcore` / `tool` / `permission` / `harness` /
 `memory` / `transcript`). At its core is the **dual-graph architecture**, plus two autonomy
@@ -967,7 +986,7 @@ Operational security properties:
   the chat bot token,
   search keys, proxies, custom-tool execution specs, capture-proxy rewrite rules and traffic
   evidence snapshots are encrypted
-  with AES-256-GCM using `keys/secret.key` (or `ARTEX_SECRET_KEY`). ARTEX refuses to start when
+  with AES-256-GCM using `keys/secret.key` (or `ARTEX_SECRET_KEY`). RedDragon refuses to start when
   encrypted data exists and no usable key is available.
 - **First-run claim**: `/setup` requires a one-time token printed at startup; the UI binds to
   `127.0.0.1` by default.
@@ -981,7 +1000,9 @@ Operational security properties:
 
 ## About this project
 
-This repository is the actively maintained community continuation of ARTEX, originally by [Autumn-27](https://github.com/Autumn-27). It diverges from the original with its own features and fixes, tracked in [CHANGELOG.md](CHANGELOG.md), under the same AGPL-3.0 license. The original repository is no longer public, so the link points to the author profile.
+RedDragon is an independent derivative work built on **ARTEX v0.7.0** (by [Autumn-27](https://github.com/Autumn-27) and the ARTEX contributors, AGPL-3.0), with selected improvements integrated from **AntiFox** (AGPL-3.0 fork of ARTEX v0.1.1). Upstream provenance and attribution are recorded in [NOTICE](NOTICE) and [CHANGELOG.md](CHANGELOG.md); RedDragon's own changes are released under the same AGPL-3.0 license.
+
+The `artex` binary name, the `ARTEX_*` environment variables and the `artex` Compose service name are kept for backward compatibility with existing deployments and tooling.
 
 ---
 
@@ -1007,7 +1028,7 @@ available to those users**.
 > **Important**: the open source license does not restrict how the software is used. The usage
 > restrictions and disclaimer below are additional terms from the maintainers.
 
-**ARTEX is an offensive-security tool. Use it only against systems you own, or that you are
+**RedDragon is an offensive-security tool. Use it only against systems you own, or that you are
 explicitly authorized to test (your own lab, your organization's assets, or a bug bounty /
 vulnerability disclosure program's targets within its published scope and rules of engagement).
 Any use without authorization violates these terms.**

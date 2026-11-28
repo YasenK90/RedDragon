@@ -363,6 +363,9 @@ function ProfileSheet({
   const [models, setModels] = React.useState<string[]>([]);
   const [loadingModels, setLoadingModels] = React.useState(false);
   const [modelsOpen, setModelsOpen] = React.useState(false);
+  // Set when the provider has no model-list endpoint at all: the picker is then
+  // replaced by a manual-entry hint instead of a dead-end error.
+  const [modelsUnavailable, setModelsUnavailable] = React.useState<string>("");
   const [modelQuery, setModelQuery] = React.useState(""); // filter text for the loaded model list; reset on open/close
 
   // Every time it opens, the form is re-filled from the passed-in profile (reset to defaults when creating). Closing and reopening
@@ -403,6 +406,7 @@ function ProfileSheet({
     setKeyHint(profile?.api_key_hint ?? "");
     setModels([]);
     setModelsOpen(false);
+    setModelsUnavailable("");
     setModelQuery("");
   }, [open, profile]);
 
@@ -416,19 +420,31 @@ function ProfileSheet({
     return models.filter((m) => m.toLowerCase().includes(q));
   }, [models, modelQuery]);
 
-  async function loadModels() {
+  async function loadModels(refresh = false) {
     if (loadingModels) return;
     setLoadingModels(true);
     setModels([]);
+    setModelsUnavailable("");
     setModelQuery("");
     try {
-      const r = await api.fetchLLMModels(format, baseUrl, apiKey, proxy, profileId);
+      const r = await api.fetchLLMModels(format, baseUrl, apiKey, proxy, profileId, refresh);
       if (r.ok && r.models && r.models.length > 0) {
         setModels(r.models);
         setModelsOpen(true);
         toast.success(t("Loaded {count} models", { count: r.models.length }));
+      } else if (r.ok && r.unavailable) {
+        // Not a failure: this provider simply has no model-list route. Manual entry
+        // keeps working — a configured model never depends on discovery.
+        setModelsUnavailable(r.warning ?? "No model-list endpoint at this provider — enter the model id manually.");
+        toast.warning(t("Model discovery unavailable — enter the model id manually"), {
+          description: (r.attempts ?? []).map((a) => `${a.status ?? "network error"} · ${a.url}`).join("\n"),
+        });
       } else {
-        toast.error(t("Failed to load models: {error}", { error: r.error ?? t("no models returned") }));
+        toast.error(t("Failed to load models: {error}", { error: r.error ?? t("no models returned") }), {
+          description: (r.attempts ?? [])
+            .map((a) => `${a.status ?? "network error"} · ${a.url}${a.detail ? ` — ${a.detail.slice(0, 160)}` : ""}`)
+            .join("\n"),
+        });
       }
     } catch (e) {
       toast.error(t("Error loading models: {error}", { error: (e as Error).message }));
@@ -464,7 +480,18 @@ function ProfileSheet({
         toast.success(t("Connected · {latency}ms · {model}", { latency: r.latency_ms ?? "?", model: r.model ?? model }), {
           description: r.reply ? t("Reply: {reply}", { reply: r.reply }) : undefined,
         });
-      else toast.error(t("Connection failed: {error}", { error: r.error ?? t("unknown") }));
+      else
+        toast.error(t("Connection failed: {error}", { error: r.error ?? t("unknown") }), {
+          // Wire diagnostics: the per-attempt HTTP status so a wrong key (401), a
+          // wrong path (404) and an unreachable host are visibly different
+          // failures. Response bodies are NOT included — the model endpoint probe
+          // does not echo bodies back to the console (SSRF hardening, upstream
+          // v0.7.0); the full bodies stay in the server log.
+          description: (r.attempts ?? [])
+            .map((a) => `HTTP ${a.status || "—"}: ${a.body ?? ""}`)
+            .filter((x) => !x.endsWith(": "))
+            .join("\n") || undefined,
+        });
     } catch (e) {
       toast.error(t("Test error: {error}", { error: (e as Error).message }));
     } finally {
@@ -616,7 +643,7 @@ function ProfileSheet({
                     size="icon"
                     className="shrink-0"
                     disabled={loadingModels || format === "bedrock-gateway"}
-                    onClick={loadModels}
+                    onClick={() => loadModels(models.length > 0)}
                     title={t("Load available models from the API")}
                   >
                     {loadingModels ? <Loader2Icon className="animate-spin" /> : <RefreshCwIcon />}
@@ -660,6 +687,13 @@ function ProfileSheet({
                 )}
               </Popover>
             </div>
+            {modelsUnavailable && (
+              <p className="text-xs text-amber-600 dark:text-amber-500">{modelsUnavailable}</p>
+            )}
+            <p className="text-muted-foreground text-xs">
+              The model id can always be typed by hand — model discovery is optional and a provider without a model-list endpoint still
+              works.
+            </p>
           </div>
 
           <div className="grid gap-2">
@@ -671,6 +705,13 @@ function ProfileSheet({
               value={baseUrl}
               onChange={(e) => setBaseUrl(e.target.value)}
             />
+            <p className="text-muted-foreground text-xs">
+              {format === "anthropic"
+                ? "The provider appends /v1/messages — leave OFF the /v1 suffix (e.g. https://api.anthropic.com). A pasted full endpoint URL is tolerated."
+                : format === "ollama"
+                  ? "Serves its OpenAI-compatible API under /v1; a bare http://host:11434 also works (the /v1 suffix is added for you)."
+                  : "OpenAI-format endpoints usually live under /v1 (e.g. https://api.openai.com/v1). A pasted full endpoint URL is tolerated, and model discovery tries both the /v1 and the literal form if the provider has no model-list route at the given path."}
+            </p>
           </div>
 
           {format === "bedrock-gateway" && (
